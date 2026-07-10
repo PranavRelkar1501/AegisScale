@@ -322,26 +322,22 @@ class PredictorDaemon:
                 service: str = payload["service_name"]
                 metrics: dict[str, Any] = payload["metrics"]
                 ts = datetime.fromisoformat(payload["timestamp"].replace("Z", "+00:00"))
+                cpu = float(metrics["cpu_percentage"])
+                ram = float(metrics["ram_percentage"])
+                rps = float(metrics["requests_per_second"])
             except (KeyError, TypeError, ValueError):
                 logger.warning("Dropping malformed telemetry payload: %s", payload)
                 continue
 
             if service in self.windows:
-                self.windows[service].append(
-                    Sample(
-                        ts=ts.timestamp(),
-                        cpu=float(metrics["cpu_percentage"]),
-                        ram=float(metrics["ram_percentage"]),
-                        rps=float(metrics["requests_per_second"]),
-                    )
-                )
+                self.windows[service].append(Sample(ts=ts.timestamp(), cpu=cpu, ram=ram, rps=rps))
 
             point = (
                 Point("telemetry")
                 .tag("service_name", service)
-                .field("cpu_percentage", float(metrics["cpu_percentage"]))
-                .field("ram_percentage", float(metrics["ram_percentage"]))
-                .field("requests_per_second", float(metrics["requests_per_second"]))
+                .field("cpu_percentage", cpu)
+                .field("ram_percentage", ram)
+                .field("requests_per_second", rps)
                 .field("current_replicas", int(payload.get("current_replicas", MIN_REPLICAS)))
                 .time(ts, WritePrecision.MS)
             )
