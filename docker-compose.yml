@@ -1,0 +1,114 @@
+name: predictive-autoscaler
+
+networks:
+  autoscaler-net:
+    driver: bridge
+
+volumes:
+  redpanda-data:
+  influxdb-data:
+  influxdb-config:
+
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v23.2.1
+    container_name: redpanda
+    restart: unless-stopped
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:29092
+      - --advertise-kafka-addr=internal://redpanda:29092
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    networks:
+      - autoscaler-net
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  influxdb:
+    image: influxdb:2.7
+    container_name: influxdb
+    restart: unless-stopped
+    ports:
+      - "8086:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: local-admin-pass
+      DOCKER_INFLUXDB_INIT_ORG: autoscaler-org
+      DOCKER_INFLUXDB_INIT_BUCKET: telemetry_raw
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: local-dev-super-secret-token
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+      - influxdb-config:/etc/influxdb2
+    networks:
+      - autoscaler-net
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  streamer:
+    build:
+      context: ./streamer
+    container_name: telemetry-streamer
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+      TELEMETRY_TOPIC: system-telemetry
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    networks:
+      - autoscaler-net
+
+  daemon:
+    build:
+      context: ./daemon
+    container_name: predictor-daemon
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+      TELEMETRY_TOPIC: system-telemetry
+      INFLUX_URL: http://influxdb:8086
+      INFLUX_TOKEN: local-dev-super-secret-token
+      INFLUX_ORG: autoscaler-org
+      RAW_BUCKET: telemetry_raw
+      EVENTS_BUCKET: autoscaling_events
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      influxdb:
+        condition: service_healthy
+    networks:
+      - autoscaler-net
+
+  app:
+    build:
+      context: ./app
+    container_name: monitoring-dashboard
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    environment:
+      INFLUX_URL: http://influxdb:8086
+      INFLUX_TOKEN: local-dev-super-secret-token
+      INFLUX_ORG: autoscaler-org
+      RAW_BUCKET: telemetry_raw
+      EVENTS_BUCKET: autoscaling_events
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    networks:
+      - autoscaler-net

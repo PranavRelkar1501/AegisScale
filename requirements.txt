@@ -1,0 +1,10 @@
+# Consolidated Python dependencies for the full AegisScale project.
+# Each service's own requirements.txt is what actually ships in its
+# container image; this file is for running tests / local tooling.
+aiokafka==0.10.0
+numpy==1.26.4
+scikit-learn==1.4.2
+influxdb-client==1.43.0
+streamlit==1.38.0
+plotly==5.22.0
+pandas==2.2.2
