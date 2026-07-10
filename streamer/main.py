@@ -25,7 +25,7 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Final
+from typing import Any, Final, Awaitable
 
 from aiokafka import AIOKafkaProducer  # type: ignore[import]
 from aiokafka.errors import KafkaConnectionError, KafkaError  # type: ignore[import]
@@ -202,8 +202,10 @@ async def stream_forever(stop_event: asyncio.Event) -> None:
             try:
                 # Build an explicit list of coroutines so type checkers can
                 # determine the argument types for asyncio.gather.
-                coros = [
-                    producer.send_and_wait(
+                # Explicitly annotate the list as Awaitable[Any] to help type
+                # checkers reason about the heterogeneous coroutine return type.
+                coros: list[Awaitable[Any]] = [
+                    producer.send_and_wait(  # type: ignore[misc]
                         TELEMETRY_TOPIC, value=payload, key=payload["service_name"]
                     )
                     for payload in payloads
