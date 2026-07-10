@@ -1,0 +1,203 @@
+# Predictive System Autoscaler & Interactive Monitoring Platform
+
+A fully local, $0-cost, event-driven platform that simulates a live microservice
+cluster, forecasts capacity breaches 15 minutes ahead with an online linear
+model, executes mock predictive scale-outs, and streams everything into an
+interactive operator console.
+
+```
+┌────────────┐   system-telemetry    ┌────────────────┐   raw points + forecasts   ┌────────────┐
+│  streamer   │ ────────────────────▶│ predictor daemon│ ─────────────────────────▶│  InfluxDB   │
+│ (aiokafka)  │      Redpanda        │ (sklearn + async)│   scaling events           │  2.7        │
+└────────────┘                       └────────────────┘                            └─────┬──────┘
+                                                                                          │ Flux
+                                                                                    ┌─────▼──────┐
+                                                                                    │ Streamlit   │
+                                                                                    │ dashboard   │
+                                                                                    └────────────┘
+```
+
+## Prerequisites
+
+Docker Engine 24+ and the Compose plugin. Nothing else — no local Python
+environment, no Kafka, no InfluxDB install; everything runs in containers.
+
+```bash
+docker --version && docker compose version   # sanity check
+```
+
+If Docker isn't installed yet, follow the [official install guide](https://docs.docker.com/engine/install/)
+for your platform, then on Linux add yourself to the `docker` group so you
+can run it without `sudo`:
+
+```bash
+sudo usermod -aG docker $USER && newgrp docker
+docker run hello-world   # should print "Hello from Docker!"
+```
+
+## Quick start
+
+```bash
+docker compose up --build
+```
+
+Then open:
+
+| Surface | URL | Credentials |
+|---|---|---|
+| Monitoring dashboard | http://localhost:8501 | — |
+| InfluxDB UI (optional) | http://localhost:8086 | `admin` / `local-admin-pass`, token `local-dev-super-secret-token` |
+
+The first flash-sale anomaly lands ~5 minutes after boot (order-api), the
+first memory-leak cycle ~7 minutes in (auth-service). Within the first minute
+you will already see live telemetry and forecast vectors.
+
+## Services
+
+| Service | Role | Tech |
+|---|---|---|
+| `redpanda` | Kafka-compatible event backbone (`redpanda:29092` in-network) | Redpanda v23.2.1 |
+| `influxdb` | Time-series store: buckets `telemetry_raw` + `autoscaling_events` | InfluxDB 2.7 |
+| `streamer` | Emits one telemetry payload per service per second with scheduled anomaly profiles | Python 3.11, `aiokafka`, `asyncio` |
+| `daemon` | Consumes telemetry, persists raw points, fits per-service linear models on a 60 s sliding window (`collections.deque`), forecasts T+15 min every 5 s, emits predictive scaling events, mutates a mock replica registry | Python 3.11, `aiokafka`, `scikit-learn`, `numpy`, `influxdb-client` |
+| `app` | Streamlit + Plotly operator console with background-refreshing fragments | Streamlit 1.38 |
+
+All services restart `unless-stopped`; Redpanda and InfluxDB persist state in
+named Docker volumes; all containers share one isolated bridge network.
+
+## Simulated anomaly schedule
+
+| Anomaly | Target | Cadence | Profile |
+|---|---|---|---|
+| Flash sale | `order-api` | every 5 min, 60 s window | RPS ramps exponentially to 1200; CPU climbs linearly to 92 % |
+| Memory leak | `auth-service` | every 7 min | RAM rises monotonically to 95 %, then hard-resets (crash/restart cycle) |
+| Baseline | all | continuous | CPU 30 ± 5 %, RAM 45 ± 3 %, RPS 120 ± 15 (Gaussian) |
+
+## Prediction & actuation model
+
+1. The daemon keeps a trailing **60-second deque** of samples per service.
+2. Every **5 seconds** it fits a scikit-learn `LinearRegression` per metric;
+   the fitted slope is the first-order derivative (rate of change), and the
+   fit's **R² serves as the model confidence** — a stationary noisy signal
+   scores near 0, a directional ramp near 1.
+3. The model extrapolates to **T+15 minutes**. If projected CPU ≥ 85 % or
+   projected RPS ≥ 900 (85 % of the 1,060 req/s rated capacity) **and**
+   confidence exceeds the operator gate (0.80 at default alpha 0.30), the
+   daemon writes a scaling event with status `PENDING_MOCK_SCALE_OUT`,
+   bumps the mock replica registry (e.g. 2 → 5, capped at 10), and ~2 s later
+   confirms `EXECUTED_SUCCESSFULLY`.
+4. A monotonic RAM trend projected past 90 % raises an `ALERT_MEMORY_PRESSURE`
+   anomaly record (restart signature — no horizontal scaling), which feeds the
+   root-cause panel.
+5. After 3 minutes without alerts a service scales back in one replica per
+   prediction cycle, down to the floor of 2.
+
+### Operator knobs (sidebar → daemon feedback loop)
+
+The dashboard writes an `operator_controls` point into `autoscaling_events`;
+the daemon re-reads it every prediction cycle:
+
+* **Model Anomaly Sensitivity Alpha** (0.01–1.0): mapped to the required
+  confidence gate via `clamp(0.95 − 0.5·α, 0.50, 0.95)` — default α = 0.30
+  reproduces the specified 0.80 gate; higher α = more sensitive.
+* **Automated AI Scaling toggle**: when off (Manual Intervention Override
+  Mode) alerts are logged as `PENDING_MANUAL_APPROVAL` and no replicas mutate.
+
+## Payload contracts
+
+Kafka topic `system-telemetry`:
+
+```json
+{
+  "timestamp": "2026-07-03T17:00:00.123Z",
+  "service_name": "order-api",
+  "metrics": {
+    "cpu_percentage": 45.2,
+    "ram_percentage": 50.1,
+    "requests_per_second": 142
+  },
+  "current_replicas": 2
+}
+```
+
+InfluxDB `autoscaling_events` / measurement `scaling_event` (tags:
+`target_service`, `scaling_action`; fields shown flattened):
+
+```json
+{
+  "event_id": "evt_7721_scale_out",
+  "trigger_timestamp": "2026-07-03T17:00:05.000Z",
+  "target_service": "order-api",
+  "predicted_breach_time": "2026-07-03T17:15:00.000Z",
+  "metric_context": "RPS projected at 1350, exceeding threshold 900",
+  "scaling_action": "SCALE_OUT",
+  "replica_shift": { "before": 2, "after": 5 },
+  "system_status": "EXECUTED_SUCCESSFULLY"
+}
+```
+
+(`replica_shift.before/after` are stored as the integer fields
+`replicas_before` / `replicas_after`, since Influx fields are scalar.)
+
+## Failure-mode engineering
+
+* **Boot-order races**: every external connection (Redpanda, InfluxDB) is
+  wrapped in an exponential-backoff loop — 1 s, 2 s, 4 s, 8 s — for up to
+  5 attempts before raising a fatal crash; compose additionally gates the
+  Python services on Redpanda/InfluxDB health checks.
+* **Structured logging**: all three services log single-line JSON records via
+  Python's native `logging` module — no `print` statements.
+* **Thread safety**: the replica registry is guarded by an `asyncio.Lock`;
+  sliding-window reads snapshot the deque; all blocking InfluxDB I/O is
+  dispatched through `asyncio.to_thread` so the event loop never stalls.
+* **Malformed payloads** are logged and dropped, never crash the consumer.
+
+## Design notes / deliberate deviations
+
+* **`influxdb-client` instead of `influxdb-client-3`**: the spec pairs the v3
+  client with the `influxdb:2.7` server, but the v3 client speaks the
+  InfluxDB 3.x (IOx/FlightSQL) API and cannot target a 2.7 instance. The
+  official v2 client (`influxdb-client`) is used against the pinned 2.7 image.
+* **UI stack**: Streamlit + Plotly was chosen over FastAPI/React for a
+  single-file, zero-node-toolchain deployment; `st.fragment(run_every=…)`
+  gives per-panel background streaming without full-page rerender lag.
+* The `telemetry_raw` bucket is provisioned by the InfluxDB bootstrap
+  container; the daemon idempotently creates `autoscaling_events` on startup.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `permission denied ... docker.sock` | Add yourself to the `docker` group (see Prerequisites) and re-login. |
+| Port 8501 or 8086 already in use | Change the left side of the port mapping in `docker-compose.yml`, e.g. `"8502:8501"`. |
+| Dashboard says "Waiting for telemetry…" for > 2 min | `docker compose logs streamer daemon` — the backoff/retry logs identify which connection is failing. |
+| `streamer`/`daemon` exit at boot | They crash-exit after 5 failed connection attempts by design; `restart: unless-stopped` relaunches them — this self-heals once Redpanda/InfluxDB finish booting. |
+| Want a totally clean slate | `docker compose down -v && docker compose up --build` |
+
+## Development
+
+Runs entirely in containers, but the pure model/simulation logic (forecast
+fitting, confidence gating, anomaly ramps) is unit-tested outside Docker:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pytest
+```
+
+`requirements.txt` at the repo root is a consolidated dev environment for
+running tests and quick syntax checks locally; each service's own
+`requirements.txt` is what actually ships in its container image. CI
+(`.github/workflows/ci.yml`) runs the same `pytest` suite plus a compile
+check on every push.
+
+To tune the simulation: anomaly cadence lives at the top of
+`streamer/main.py` (`FLASH_SALE_PERIOD_S`, `MEMORY_LEAK_PERIOD_S`); model
+thresholds and cooldowns live at the top of `daemon/predictor.py`.
+
+## Teardown
+
+```bash
+docker compose down          # keep volumes/state
+docker compose down -v       # full reset including stored metrics
+```
