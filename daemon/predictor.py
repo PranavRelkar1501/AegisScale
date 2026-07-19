@@ -22,7 +22,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import numpy as np
 from aiokafka import AIOKafkaConsumer
@@ -143,7 +143,7 @@ class SlidingWindow:
         while self._samples and self._samples[0].ts < cutoff:
             self._samples.popleft()
 
-    def arrays(self, metric: str) -> tuple[np.ndarray, np.ndarray]:
+    def arrays(self, metric: str) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         snapshot = list(self._samples)
         times = np.array([s.ts for s in snapshot], dtype=np.float64)
         values = np.array([getattr(s, metric) for s in snapshot], dtype=np.float64)
@@ -257,7 +257,7 @@ async def ensure_bucket(client: InfluxDBClient, bucket_name: str) -> None:
 # --------------------------------------------------------------------------
 # Model layer
 # --------------------------------------------------------------------------
-def fit_forecast(times: np.ndarray, values: np.ndarray, metric: str) -> Forecast | None:
+def fit_forecast(times: np.ndarray[Any, Any], values: np.ndarray[Any, Any], metric: str) -> Forecast | None:
     """Fit a linear model on the trailing window and project T+15m.
 
     The fitted slope is the first-order derivative (rate of change) of the
@@ -317,7 +317,7 @@ class PredictorDaemon:
         async for message in self.consumer:
             if self._stop.is_set():
                 break
-            payload: dict[str, Any] = message.value
+            payload: dict[str, Any] = cast("dict[str, Any]", message.value)
             try:
                 service: str = payload["service_name"]
                 metrics: dict[str, Any] = payload["metrics"]
