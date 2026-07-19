@@ -11,13 +11,15 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Final
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import APIKeyHeader
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
@@ -39,6 +41,9 @@ INFLUX_TOKEN: Final[str] = os.getenv("INFLUX_TOKEN", "local-dev-super-secret-tok
 INFLUX_ORG: Final[str] = os.getenv("INFLUX_ORG", "autoscaler-org")
 RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
 EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
+
+API_KEY: Final[str] = os.getenv("API_KEY", "local-dev-api-key")
+API_KEY_HEADER: Final[str] = "X-API-Key"
 
 SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-api")
 
@@ -140,6 +145,22 @@ def get_influx(request: Request) -> InfluxDBClient:
 
 
 # --------------------------------------------------------------------------
+# API key auth
+# --------------------------------------------------------------------------
+_api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
+
+
+async def require_api_key(key: str | None = Security(_api_key_header)) -> None:
+    if key is None or not secrets.compare_digest(key, API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+# All data endpoints require an API key; /health stays on the bare app so
+# container/orchestrator health probes don't need credentials.
+router = APIRouter(dependencies=[Depends(require_api_key)])
+
+
+# --------------------------------------------------------------------------
 # Flux query helper
 # --------------------------------------------------------------------------
 _INTERNAL_KEYS: Final[frozenset[str]] = frozenset(
@@ -197,7 +218,7 @@ async def health(influx: InfluxDBClient = Depends(get_influx)) -> dict[str, Any]
 # --------------------------------------------------------------------------
 # Telemetry
 # --------------------------------------------------------------------------
-@app.get("/api/v1/telemetry", response_model=list[TelemetryPoint])
+@router.get("/api/v1/telemetry", response_model=list[TelemetryPoint])
 async def get_telemetry(
     service: str | None = None,
     window_minutes: int = 5,
@@ -225,7 +246,7 @@ async def get_telemetry(
 # --------------------------------------------------------------------------
 # Forecasts
 # --------------------------------------------------------------------------
-@app.get("/api/v1/forecasts", response_model=list[ForecastPoint])
+@router.get("/api/v1/forecasts", response_model=list[ForecastPoint])
 async def get_forecasts(
     service: str | None = None,
     influx: InfluxDBClient = Depends(get_influx),
@@ -250,7 +271,7 @@ async def get_forecasts(
 # --------------------------------------------------------------------------
 # Scaling events
 # --------------------------------------------------------------------------
-@app.get("/api/v1/events", response_model=list[ScalingEvent])
+@router.get("/api/v1/events", response_model=list[ScalingEvent])
 async def get_events(
     service: str | None = None,
     window_minutes: int = 120,
@@ -276,7 +297,7 @@ async def get_events(
 # --------------------------------------------------------------------------
 # Replicas
 # --------------------------------------------------------------------------
-@app.get("/api/v1/replicas", response_model=list[ReplicaState])
+@router.get("/api/v1/replicas", response_model=list[ReplicaState])
 async def get_replicas(
     service: str | None = None,
     influx: InfluxDBClient = Depends(get_influx),
@@ -301,7 +322,7 @@ async def get_replicas(
 # --------------------------------------------------------------------------
 # Operator controls
 # --------------------------------------------------------------------------
-@app.get("/api/v1/controls", response_model=OperatorControls)
+@router.get("/api/v1/controls", response_model=OperatorControls)
 async def get_controls(influx: InfluxDBClient = Depends(get_influx)) -> dict[str, Any]:
     flux = f'''
         from(bucket: "{EVENTS_BUCKET}")
@@ -326,7 +347,7 @@ async def get_controls(influx: InfluxDBClient = Depends(get_influx)) -> dict[str
     }
 
 
-@app.put("/api/v1/controls", response_model=OperatorControls)
+@router.put("/api/v1/controls", response_model=OperatorControls)
 async def put_controls(
     update: OperatorControlsUpdate,
     influx: InfluxDBClient = Depends(get_influx),
@@ -334,3 +355,6 @@ async def put_controls(
     now = datetime.now(timezone.utc)
     await write_operator_controls(influx, update.alpha, update.auto_scaling, now)
     return {"alpha": update.alpha, "auto_scaling": update.auto_scaling, "updated_at": now}
+
+
+app.include_router(router)

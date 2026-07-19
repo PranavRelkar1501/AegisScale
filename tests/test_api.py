@@ -7,6 +7,7 @@ lifespan) and instead override the ``get_influx`` dependency directly.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -24,11 +25,20 @@ class _FakeInflux:
         return self._healthy
 
 
+@contextmanager
+def _make_client(headers: dict[str, str] | None = None):
+    """A TestClient with get_influx faked out and the given request headers."""
+    api_main.app.dependency_overrides[api_main.get_influx] = lambda: _FakeInflux()
+    try:
+        yield TestClient(api_main.app, headers=headers)
+    finally:
+        api_main.app.dependency_overrides.clear()
+
+
 @pytest.fixture
 def client():
-    api_main.app.dependency_overrides[api_main.get_influx] = lambda: _FakeInflux()
-    yield TestClient(api_main.app)
-    api_main.app.dependency_overrides.clear()
+    with _make_client(headers={api_main.API_KEY_HEADER: api_main.API_KEY}) as authed_client:
+        yield authed_client
 
 
 # --------------------------------------------------------------------------
@@ -419,3 +429,42 @@ def test_put_controls_requires_auto_scaling_field(client, monkeypatch):
 
     response = client.put("/api/v1/controls", json={"alpha": 0.5})
     assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------
+# API key auth
+# --------------------------------------------------------------------------
+PROTECTED_ENDPOINTS: list[tuple[str, str]] = [
+    ("GET", "/api/v1/telemetry"),
+    ("GET", "/api/v1/forecasts"),
+    ("GET", "/api/v1/replicas"),
+    ("GET", "/api/v1/events"),
+    ("GET", "/api/v1/controls"),
+    ("PUT", "/api/v1/controls"),
+]
+
+
+def _request(test_client, method: str, path: str):
+    if method == "PUT":
+        return test_client.put(path, json={"alpha": 0.5, "auto_scaling": True})
+    return test_client.get(path)
+
+
+@pytest.mark.parametrize("method, path", PROTECTED_ENDPOINTS)
+def test_protected_endpoint_rejects_missing_api_key(method, path):
+    with _make_client(headers=None) as unauthed:
+        response = _request(unauthed, method, path)
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("method, path", PROTECTED_ENDPOINTS)
+def test_protected_endpoint_rejects_wrong_api_key(method, path):
+    with _make_client(headers={api_main.API_KEY_HEADER: "not-the-real-key"}) as unauthed:
+        response = _request(unauthed, method, path)
+    assert response.status_code == 401
+
+
+def test_health_does_not_require_api_key():
+    with _make_client(headers=None) as unauthed:
+        response = unauthed.get("/api/v1/health")
+    assert response.status_code == 200
