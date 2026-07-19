@@ -1,0 +1,421 @@
+"""Unit tests for the FastAPI REST layer in api/main.py.
+
+The app's ``lifespan`` opens a real InfluxDB connection on startup, so tests
+never enter the TestClient as a context manager (which is what triggers
+lifespan) and instead override the ``get_influx`` dependency directly.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+import api_main
+
+
+class _FakeInflux:
+    def __init__(self, healthy: bool = True) -> None:
+        self._healthy = healthy
+
+    def ping(self) -> bool:
+        return self._healthy
+
+
+@pytest.fixture
+def client():
+    api_main.app.dependency_overrides[api_main.get_influx] = lambda: _FakeInflux()
+    yield TestClient(api_main.app)
+    api_main.app.dependency_overrides.clear()
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/health
+# --------------------------------------------------------------------------
+def test_health_reports_healthy_when_influx_pings_ok(client):
+    response = client.get("/api/v1/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["services"]["influxdb"] == "up"
+
+
+def test_health_reports_degraded_when_influx_ping_fails():
+    api_main.app.dependency_overrides[api_main.get_influx] = lambda: _FakeInflux(healthy=False)
+    try:
+        response = TestClient(api_main.app).get("/api/v1/health")
+    finally:
+        api_main.app.dependency_overrides.clear()
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "degraded"
+    assert body["services"]["influxdb"] == "down"
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/telemetry
+# --------------------------------------------------------------------------
+def test_telemetry_returns_records_from_query(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 0, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "telemetry"' in flux
+        return [
+            {
+                "time": sample_time,
+                "service_name": "auth-service",
+                "cpu_percentage": 42.0,
+                "ram_percentage": 55.0,
+                "requests_per_second": 120.0,
+                "current_replicas": 2,
+            }
+        ]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["service_name"] == "auth-service"
+    assert body[0]["cpu_percentage"] == 42.0
+
+
+def test_telemetry_returns_empty_list_when_no_data(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_telemetry_filters_by_known_service(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry", params={"service": "order-api"})
+    assert response.status_code == 200
+    assert 'r.service_name == "order-api"' in captured["flux"]
+
+
+def test_telemetry_rejects_unknown_service(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry", params={"service": "not-a-real-service"})
+    assert response.status_code == 422
+
+
+def test_telemetry_rejects_out_of_range_window(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry", params={"window_minutes": 5000})
+    assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/forecasts
+# --------------------------------------------------------------------------
+def test_forecasts_returns_latest_record_per_service(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 5, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "forecast"' in flux
+        # last() defaults to checking the _value column, which pivot()
+        # removes; regression guard for the "no column _value exists"
+        # Flux runtime error this must call last(column: "_time") instead.
+        assert 'last(column: "_time")' in flux
+        return [
+            {
+                "time": sample_time,
+                "service_name": "order-api",
+                "cpu_forecast": 88.5,
+                "cpu_confidence": 0.91,
+                "horizon_seconds": 900.0,
+            }
+        ]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/forecasts")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["service_name"] == "order-api"
+    assert body[0]["cpu_forecast"] == 88.5
+
+
+def test_forecasts_returns_empty_list_when_no_data(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/forecasts")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_forecasts_filters_by_known_service(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/forecasts", params={"service": "auth-service"})
+    assert response.status_code == 200
+    assert 'r.service_name == "auth-service"' in captured["flux"]
+
+
+def test_forecasts_rejects_unknown_service(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/forecasts", params={"service": "not-a-real-service"})
+    assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/replicas
+# --------------------------------------------------------------------------
+def test_replicas_returns_latest_count_per_service(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 10, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "replica_state"' in flux
+        assert 'last(column: "_time")' in flux
+        return [
+            {
+                "time": sample_time,
+                "service_name": "payment-gateway",
+                "active_replica_count": 5,
+            }
+        ]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/replicas")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["service_name"] == "payment-gateway"
+    assert body[0]["active_replica_count"] == 5
+
+
+def test_replicas_returns_empty_list_when_no_data(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/replicas")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_replicas_filters_by_known_service(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/replicas", params={"service": "auth-service"})
+    assert response.status_code == 200
+    assert 'r.service_name == "auth-service"' in captured["flux"]
+
+
+def test_replicas_rejects_unknown_service(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/replicas", params={"service": "not-a-real-service"})
+    assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/events
+# --------------------------------------------------------------------------
+def test_events_returns_records_from_query(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 15, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "scaling_event"' in flux
+        return [
+            {
+                "time": sample_time,
+                "event_id": "evt_1234_scale_out",
+                "target_service": "order-api",
+                "scaling_action": "SCALE_OUT",
+                "trigger_timestamp": sample_time.isoformat(),
+                "predicted_breach_time": sample_time.isoformat(),
+                "metric_context": "RPS projected at 950, exceeding threshold 900",
+                "replicas_before": 2,
+                "replicas_after": 5,
+                "system_status": "EXECUTED_SUCCESSFULLY",
+            }
+        ]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["event_id"] == "evt_1234_scale_out"
+    assert body[0]["system_status"] == "EXECUTED_SUCCESSFULLY"
+
+
+def test_events_returns_empty_list_when_no_data(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_events_filters_by_known_service(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"service": "order-api"})
+    assert response.status_code == 200
+    assert 'r.target_service == "order-api"' in captured["flux"]
+
+
+def test_events_rejects_unknown_service(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"service": "not-a-real-service"})
+    assert response.status_code == 422
+
+
+def test_events_rejects_out_of_range_window(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"window_minutes": 999999})
+    assert response.status_code == 422
+
+
+def test_events_default_window_is_two_hours(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events")
+    assert response.status_code == 200
+    assert "range(start: -120m)" in captured["flux"]
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/controls
+# --------------------------------------------------------------------------
+def test_get_controls_returns_latest_written_values(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 20, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "operator_controls"' in flux
+        return [{"time": sample_time, "alpha": 0.45, "auto_scaling": False}]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/controls")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["alpha"] == 0.45
+    assert body["auto_scaling"] is False
+
+
+def test_get_controls_returns_defaults_when_none_written(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/controls")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["alpha"] == api_main.DEFAULT_ALPHA
+    assert body["auto_scaling"] == api_main.DEFAULT_AUTO_SCALING
+
+
+# --------------------------------------------------------------------------
+# PUT /api/v1/controls
+# --------------------------------------------------------------------------
+def test_put_controls_writes_point_and_returns_updated_values(client, monkeypatch):
+    captured: dict[str, Any] = {}
+
+    async def fake_write_operator_controls(influx, alpha, auto_scaling, ts):
+        captured["alpha"] = alpha
+        captured["auto_scaling"] = auto_scaling
+
+    monkeypatch.setattr(api_main, "write_operator_controls", fake_write_operator_controls)
+
+    response = client.put("/api/v1/controls", json={"alpha": 0.5, "auto_scaling": False})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["alpha"] == 0.5
+    assert body["auto_scaling"] is False
+    assert captured == {"alpha": 0.5, "auto_scaling": False}
+
+
+def test_put_controls_rejects_alpha_out_of_range(client, monkeypatch):
+    async def fake_write_operator_controls(influx, alpha, auto_scaling, ts):
+        raise AssertionError("should not be called for invalid input")
+
+    monkeypatch.setattr(api_main, "write_operator_controls", fake_write_operator_controls)
+
+    response = client.put("/api/v1/controls", json={"alpha": 1.5, "auto_scaling": True})
+    assert response.status_code == 422
+
+
+def test_put_controls_requires_auto_scaling_field(client, monkeypatch):
+    async def fake_write_operator_controls(influx, alpha, auto_scaling, ts):
+        raise AssertionError("should not be called for invalid input")
+
+    monkeypatch.setattr(api_main, "write_operator_controls", fake_write_operator_controls)
+
+    response = client.put("/api/v1/controls", json={"alpha": 0.5})
+    assert response.status_code == 422

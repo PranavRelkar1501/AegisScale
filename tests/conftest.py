@@ -27,3 +27,9 @@ def _load(module_name: str, file_path: Path) -> ModuleType:
 
 streamer_main = _load("streamer_main", REPO_ROOT / "streamer" / "main.py")
 predictor = _load("predictor", REPO_ROOT / "daemon" / "predictor.py")
+
+# api/main.py imports its sibling api/schemas.py as a top-level module (the
+# same flat-script layout uvicorn runs in-container, cwd=/srv). Put api/ on
+# sys.path so that import resolves here too.
+sys.path.insert(0, str(REPO_ROOT / "api"))
+api_main = _load("api_main", REPO_ROOT / "api" / "main.py")

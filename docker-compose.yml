@@ -112,3 +112,22 @@ services:
         condition: service_healthy
     networks:
       - autoscaler-net
+
+  api:
+    build:
+      context: ./api
+    container_name: predictor-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      INFLUX_URL: http://influxdb:8086
+      INFLUX_TOKEN: local-dev-super-secret-token
+      INFLUX_ORG: autoscaler-org
+      RAW_BUCKET: telemetry_raw
+      EVENTS_BUCKET: autoscaling_events
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    networks:
+      - autoscaler-net

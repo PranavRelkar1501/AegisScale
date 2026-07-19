@@ -21,7 +21,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Compile-check every service entrypoint
-        run: python -m py_compile streamer/main.py daemon/predictor.py app/ui.py
+        run: python -m py_compile streamer/main.py daemon/predictor.py app/ui.py api/main.py api/schemas.py
 
       - name: Run unit tests
         run: pytest -v
