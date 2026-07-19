@@ -126,6 +126,7 @@ services:
       INFLUX_ORG: autoscaler-org
       RAW_BUCKET: telemetry_raw
       EVENTS_BUCKET: autoscaling_events
+      API_KEY: local-dev-api-key
     depends_on:
       influxdb:
         condition: service_healthy
