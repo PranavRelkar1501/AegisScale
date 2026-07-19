@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from influxdb_client import InfluxDBClient
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
-from schemas import ForecastPoint, TelemetryPoint
+from schemas import ForecastPoint, ReplicaState, TelemetryPoint
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -210,6 +210,31 @@ async def get_forecasts(
         from(bucket: "{RAW_BUCKET}")
           |> range(start: -2m)
           |> filter(fn: (r) => r._measurement == "forecast")
+          {service_filter}
+          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+          |> group(columns: ["service_name"])
+          |> sort(columns: ["_time"])
+          |> last()
+    '''
+    return await query_records(influx, flux)
+
+
+# --------------------------------------------------------------------------
+# Replicas
+# --------------------------------------------------------------------------
+@app.get("/api/v1/replicas", response_model=list[ReplicaState])
+async def get_replicas(
+    service: str | None = None,
+    influx: InfluxDBClient = Depends(get_influx),
+) -> list[dict[str, Any]]:
+    if service is not None and service not in SERVICES:
+        raise HTTPException(status_code=422, detail=f"Unknown service '{service}'")
+
+    service_filter = f'|> filter(fn: (r) => r.service_name == "{service}")' if service else ""
+    flux = f'''
+        from(bucket: "{EVENTS_BUCKET}")
+          |> range(start: -15m)
+          |> filter(fn: (r) => r._measurement == "replica_state")
           {service_filter}
           |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
           |> group(columns: ["service_name"])

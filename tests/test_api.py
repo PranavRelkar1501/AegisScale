@@ -188,3 +188,64 @@ def test_forecasts_rejects_unknown_service(client, monkeypatch):
 
     response = client.get("/api/v1/forecasts", params={"service": "not-a-real-service"})
     assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/replicas
+# --------------------------------------------------------------------------
+def test_replicas_returns_latest_count_per_service(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 10, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "replica_state"' in flux
+        return [
+            {
+                "time": sample_time,
+                "service_name": "payment-gateway",
+                "active_replica_count": 5,
+            }
+        ]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/replicas")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["service_name"] == "payment-gateway"
+    assert body[0]["active_replica_count"] == 5
+
+
+def test_replicas_returns_empty_list_when_no_data(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/replicas")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_replicas_filters_by_known_service(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/replicas", params={"service": "auth-service"})
+    assert response.status_code == 200
+    assert 'r.service_name == "auth-service"' in captured["flux"]
+
+
+def test_replicas_rejects_unknown_service(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/replicas", params={"service": "not-a-real-service"})
+    assert response.status_code == 422

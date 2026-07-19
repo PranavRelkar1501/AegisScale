@@ -29,3 +29,9 @@ class ForecastPoint(BaseModel):
     ram_forecast: float | None = None
     ram_confidence: float | None = None
     horizon_seconds: float | None = None
+
+
+class ReplicaState(BaseModel):
+    time: datetime
+    service_name: str
+    active_replica_count: int
