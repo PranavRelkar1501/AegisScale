@@ -359,6 +359,93 @@ def test_events_default_window_is_two_hours(client, monkeypatch):
     assert "range(start: -120m)" in captured["flux"]
 
 
+def test_events_applies_default_limit_and_offset(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events")
+    assert response.status_code == 200
+    flux = captured["flux"]
+    assert "limit(n: 50, offset: 0)" in flux
+    # limit()/sort() operate per Flux table (i.e. per target_service +
+    # scaling_action group) unless the stream is first collapsed into one
+    # table with group() — otherwise "limit=N" silently returns up to N
+    # rows *per group*, not N total. Regression guard for that.
+    assert "|> group()" in flux
+    assert flux.index("|> group()") < flux.index("|> limit(")
+
+
+def test_events_applies_custom_limit_and_offset(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"limit": 10, "offset": 20})
+    assert response.status_code == 200
+    assert "limit(n: 10, offset: 20)" in captured["flux"]
+
+
+def test_events_rejects_limit_out_of_range(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"limit": 0})
+    assert response.status_code == 422
+
+    response = client.get("/api/v1/events", params={"limit": 501})
+    assert response.status_code == 422
+
+
+def test_events_rejects_negative_offset(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"offset": -1})
+    assert response.status_code == 422
+
+
+def test_events_filters_by_status_after_pivot(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"status": "EXECUTED_SUCCESSFULLY"})
+    assert response.status_code == 200
+    flux = captured["flux"]
+    assert 'r.system_status == "EXECUTED_SUCCESSFULLY"' in flux
+    # system_status is a Flux _field_, not a tag: it only exists as its own
+    # column after pivot() runs, so the filter must come after it (same
+    # lesson as the last()-after-pivot bug fixed earlier).
+    assert flux.index("pivot(") < flux.index("system_status")
+
+
+def test_events_rejects_unknown_status(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"status": "NOT_A_REAL_STATUS"})
+    assert response.status_code == 422
+
+
 # --------------------------------------------------------------------------
 # GET /api/v1/controls
 # --------------------------------------------------------------------------
