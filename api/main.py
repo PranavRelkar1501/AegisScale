@@ -15,10 +15,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Final
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from influxdb_client import InfluxDBClient
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
+
+from schemas import TelemetryPoint
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -28,6 +30,8 @@ INFLUX_TOKEN: Final[str] = os.getenv("INFLUX_TOKEN", "local-dev-super-secret-tok
 INFLUX_ORG: Final[str] = os.getenv("INFLUX_ORG", "autoscaler-org")
 RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
 EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
+
+SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-api")
 
 RETRY_DELAYS_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0, 8.0)
 MAX_ATTEMPTS: Final[int] = 5
@@ -122,6 +126,31 @@ def get_influx(request: Request) -> InfluxDBClient:
 
 
 # --------------------------------------------------------------------------
+# Flux query helper
+# --------------------------------------------------------------------------
+_INTERNAL_KEYS: Final[frozenset[str]] = frozenset(
+    {"result", "table", "_start", "_stop", "_measurement", "_field", "_value"}
+)
+
+
+def _records_from_tables(tables: Any) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for table in tables:
+        for record in table.records:
+            values = {k: v for k, v in record.values.items() if k not in _INTERNAL_KEYS}
+            if "_time" in values:
+                values["time"] = values.pop("_time")
+            records.append(values)
+    return records
+
+
+async def query_records(influx: InfluxDBClient, flux: str) -> list[dict[str, Any]]:
+    """Run a Flux query off the event loop and normalize it to plain dicts."""
+    tables = await asyncio.to_thread(influx.query_api().query, flux)
+    return _records_from_tables(tables)
+
+
+# --------------------------------------------------------------------------
 # Health
 # --------------------------------------------------------------------------
 @app.get("/api/v1/health")
@@ -134,3 +163,31 @@ async def health(influx: InfluxDBClient = Depends(get_influx)) -> dict[str, Any]
         "status": "healthy" if ok else "degraded",
         "services": {"influxdb": "up" if ok else "down"},
     }
+
+
+# --------------------------------------------------------------------------
+# Telemetry
+# --------------------------------------------------------------------------
+@app.get("/api/v1/telemetry", response_model=list[TelemetryPoint])
+async def get_telemetry(
+    service: str | None = None,
+    window_minutes: int = 5,
+    influx: InfluxDBClient = Depends(get_influx),
+) -> list[dict[str, Any]]:
+    if service is not None and service not in SERVICES:
+        raise HTTPException(status_code=422, detail=f"Unknown service '{service}'")
+    if not 1 <= window_minutes <= 1440:
+        raise HTTPException(status_code=422, detail="window_minutes must be between 1 and 1440")
+
+    # ``service`` is validated against the SERVICES whitelist above before
+    # interpolation, so this cannot be used for Flux injection.
+    service_filter = f'|> filter(fn: (r) => r.service_name == "{service}")' if service else ""
+    flux = f'''
+        from(bucket: "{RAW_BUCKET}")
+          |> range(start: -{window_minutes}m)
+          |> filter(fn: (r) => r._measurement == "telemetry")
+          {service_filter}
+          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+          |> sort(columns: ["_time"])
+    '''
+    return await query_records(influx, flux)

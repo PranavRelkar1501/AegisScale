@@ -7,6 +7,8 @@ lifespan) and instead override the ``get_influx`` dependency directly.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -49,3 +51,77 @@ def test_health_reports_degraded_when_influx_ping_fails():
     body = response.json()
     assert body["status"] == "degraded"
     assert body["services"]["influxdb"] == "down"
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/telemetry
+# --------------------------------------------------------------------------
+def test_telemetry_returns_records_from_query(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 0, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "telemetry"' in flux
+        return [
+            {
+                "time": sample_time,
+                "service_name": "auth-service",
+                "cpu_percentage": 42.0,
+                "ram_percentage": 55.0,
+                "requests_per_second": 120.0,
+                "current_replicas": 2,
+            }
+        ]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["service_name"] == "auth-service"
+    assert body[0]["cpu_percentage"] == 42.0
+
+
+def test_telemetry_returns_empty_list_when_no_data(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_telemetry_filters_by_known_service(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry", params={"service": "order-api"})
+    assert response.status_code == 200
+    assert 'r.service_name == "order-api"' in captured["flux"]
+
+
+def test_telemetry_rejects_unknown_service(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry", params={"service": "not-a-real-service"})
+    assert response.status_code == 422
+
+
+def test_telemetry_rejects_out_of_range_window(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/telemetry", params={"window_minutes": 5000})
+    assert response.status_code == 422
