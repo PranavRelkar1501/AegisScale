@@ -7,6 +7,7 @@ controls from InfluxDB and exposes them over HTTP with OpenAPI docs.
 from __future__ import annotations
 
 import asyncio
+
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from influxdb_client import InfluxDBClient
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
-from schemas import TelemetryPoint
+from schemas import ForecastPoint, TelemetryPoint
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -189,5 +190,30 @@ async def get_telemetry(
           {service_filter}
           |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
           |> sort(columns: ["_time"])
+    '''
+    return await query_records(influx, flux)
+
+
+# --------------------------------------------------------------------------
+# Forecasts
+# --------------------------------------------------------------------------
+@app.get("/api/v1/forecasts", response_model=list[ForecastPoint])
+async def get_forecasts(
+    service: str | None = None,
+    influx: InfluxDBClient = Depends(get_influx),
+) -> list[dict[str, Any]]:
+    if service is not None and service not in SERVICES:
+        raise HTTPException(status_code=422, detail=f"Unknown service '{service}'")
+
+    service_filter = f'|> filter(fn: (r) => r.service_name == "{service}")' if service else ""
+    flux = f'''
+        from(bucket: "{RAW_BUCKET}")
+          |> range(start: -2m)
+          |> filter(fn: (r) => r._measurement == "forecast")
+          {service_filter}
+          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+          |> group(columns: ["service_name"])
+          |> sort(columns: ["_time"])
+          |> last()
     '''
     return await query_records(influx, flux)

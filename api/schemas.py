@@ -17,3 +17,15 @@ class TelemetryPoint(BaseModel):
     ram_percentage: float
     requests_per_second: float
     current_replicas: int | None = None
+
+
+class ForecastPoint(BaseModel):
+    time: datetime
+    service_name: str
+    cpu_forecast: float | None = None
+    cpu_confidence: float | None = None
+    rps_forecast: float | None = None
+    rps_confidence: float | None = None
+    ram_forecast: float | None = None
+    ram_confidence: float | None = None
+    horizon_seconds: float | None = None
