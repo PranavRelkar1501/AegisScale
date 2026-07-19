@@ -249,3 +249,95 @@ def test_replicas_rejects_unknown_service(client, monkeypatch):
 
     response = client.get("/api/v1/replicas", params={"service": "not-a-real-service"})
     assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/events
+# --------------------------------------------------------------------------
+def test_events_returns_records_from_query(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 15, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "scaling_event"' in flux
+        return [
+            {
+                "time": sample_time,
+                "event_id": "evt_1234_scale_out",
+                "target_service": "order-api",
+                "scaling_action": "SCALE_OUT",
+                "trigger_timestamp": sample_time.isoformat(),
+                "predicted_breach_time": sample_time.isoformat(),
+                "metric_context": "RPS projected at 950, exceeding threshold 900",
+                "replicas_before": 2,
+                "replicas_after": 5,
+                "system_status": "EXECUTED_SUCCESSFULLY",
+            }
+        ]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["event_id"] == "evt_1234_scale_out"
+    assert body[0]["system_status"] == "EXECUTED_SUCCESSFULLY"
+
+
+def test_events_returns_empty_list_when_no_data(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_events_filters_by_known_service(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"service": "order-api"})
+    assert response.status_code == 200
+    assert 'r.target_service == "order-api"' in captured["flux"]
+
+
+def test_events_rejects_unknown_service(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"service": "not-a-real-service"})
+    assert response.status_code == 422
+
+
+def test_events_rejects_out_of_range_window(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events", params={"window_minutes": 999999})
+    assert response.status_code == 422
+
+
+def test_events_default_window_is_two_hours(client, monkeypatch):
+    captured: dict[str, str] = {}
+
+    async def fake_query_records(influx, flux):
+        captured["flux"] = flux
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/events")
+    assert response.status_code == 200
+    assert "range(start: -120m)" in captured["flux"]

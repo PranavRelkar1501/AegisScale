@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from influxdb_client import InfluxDBClient
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
-from schemas import ForecastPoint, ReplicaState, TelemetryPoint
+from schemas import ForecastPoint, ReplicaState, ScalingEvent, TelemetryPoint
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -215,6 +215,32 @@ async def get_forecasts(
           |> group(columns: ["service_name"])
           |> sort(columns: ["_time"])
           |> last()
+    '''
+    return await query_records(influx, flux)
+
+
+# --------------------------------------------------------------------------
+# Scaling events
+# --------------------------------------------------------------------------
+@app.get("/api/v1/events", response_model=list[ScalingEvent])
+async def get_events(
+    service: str | None = None,
+    window_minutes: int = 120,
+    influx: InfluxDBClient = Depends(get_influx),
+) -> list[dict[str, Any]]:
+    if service is not None and service not in SERVICES:
+        raise HTTPException(status_code=422, detail=f"Unknown service '{service}'")
+    if not 1 <= window_minutes <= 10_080:
+        raise HTTPException(status_code=422, detail="window_minutes must be between 1 and 10080")
+
+    service_filter = f'|> filter(fn: (r) => r.target_service == "{service}")' if service else ""
+    flux = f'''
+        from(bucket: "{EVENTS_BUCKET}")
+          |> range(start: -{window_minutes}m)
+          |> filter(fn: (r) => r._measurement == "scaling_event")
+          {service_filter}
+          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+          |> sort(columns: ["_time"], desc: true)
     '''
     return await query_records(influx, flux)
 

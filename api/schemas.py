@@ -35,3 +35,16 @@ class ReplicaState(BaseModel):
     time: datetime
     service_name: str
     active_replica_count: int
+
+
+class ScalingEvent(BaseModel):
+    time: datetime
+    event_id: str
+    target_service: str
+    scaling_action: str
+    trigger_timestamp: str
+    predicted_breach_time: str
+    metric_context: str
+    replicas_before: int
+    replicas_after: int
+    system_status: str
