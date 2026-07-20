@@ -242,7 +242,7 @@ async def get_forecasts(
           |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
           |> group(columns: ["service_name"])
           |> sort(columns: ["_time"])
-          |> last()
+          |> last(column: "_time")
     '''
     return await query_records(influx, flux)
 
@@ -293,7 +293,7 @@ async def get_replicas(
           |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
           |> group(columns: ["service_name"])
           |> sort(columns: ["_time"])
-          |> last()
+          |> last(column: "_time")
     '''
     return await query_records(influx, flux)
 

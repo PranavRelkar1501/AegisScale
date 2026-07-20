@@ -136,6 +136,10 @@ def test_forecasts_returns_latest_record_per_service(client, monkeypatch):
 
     async def fake_query_records(influx, flux):
         assert 'r._measurement == "forecast"' in flux
+        # last() defaults to checking the _value column, which pivot()
+        # removes; regression guard for the "no column _value exists"
+        # Flux runtime error this must call last(column: "_time") instead.
+        assert 'last(column: "_time")' in flux
         return [
             {
                 "time": sample_time,
@@ -199,6 +203,7 @@ def test_replicas_returns_latest_count_per_service(client, monkeypatch):
 
     async def fake_query_records(influx, flux):
         assert 'r._measurement == "replica_state"' in flux
+        assert 'last(column: "_time")' in flux
         return [
             {
                 "time": sample_time,
