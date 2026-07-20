@@ -47,6 +47,15 @@ API_KEY_HEADER: Final[str] = "X-API-Key"
 
 SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-api")
 
+# Mirrors the system_status values daemon/predictor.py actually writes
+# (see also app/ui.py's STATUS_BADGES, which keys off the same set).
+SCALING_EVENT_STATUSES: Final[tuple[str, ...]] = (
+    "PENDING_MOCK_SCALE_OUT",
+    "EXECUTED_SUCCESSFULLY",
+    "PENDING_MANUAL_APPROVAL",
+    "ANOMALY_LOGGED",
+)
+
 # Mirrors daemon/predictor.py's OperatorControls defaults, returned by
 # GET /api/v1/controls before any operator has ever written a value.
 DEFAULT_ALPHA: Final[float] = 0.30
@@ -274,22 +283,38 @@ async def get_forecasts(
 @router.get("/api/v1/events", response_model=list[ScalingEvent])
 async def get_events(
     service: str | None = None,
+    status: str | None = None,
     window_minutes: int = 120,
+    limit: int = 50,
+    offset: int = 0,
     influx: InfluxDBClient = Depends(get_influx),
 ) -> list[dict[str, Any]]:
     if service is not None and service not in SERVICES:
         raise HTTPException(status_code=422, detail=f"Unknown service '{service}'")
+    if status is not None and status not in SCALING_EVENT_STATUSES:
+        raise HTTPException(status_code=422, detail=f"Unknown status '{status}'")
     if not 1 <= window_minutes <= 10_080:
         raise HTTPException(status_code=422, detail="window_minutes must be between 1 and 10080")
+    if not 1 <= limit <= 500:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 500")
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="offset must be >= 0")
 
     service_filter = f'|> filter(fn: (r) => r.target_service == "{service}")' if service else ""
+    # system_status is a Flux _field_, not a tag, so it only exists as its
+    # own column after pivot() — this filter has to run after that, unlike
+    # service_filter above (target_service is a tag present pre-pivot).
+    status_filter = f'|> filter(fn: (r) => r.system_status == "{status}")' if status else ""
     flux = f'''
         from(bucket: "{EVENTS_BUCKET}")
           |> range(start: -{window_minutes}m)
           |> filter(fn: (r) => r._measurement == "scaling_event")
           {service_filter}
           |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+          |> group()
+          {status_filter}
           |> sort(columns: ["_time"], desc: true)
+          |> limit(n: {limit}, offset: {offset})
     '''
     return await query_records(influx, flux)
 
