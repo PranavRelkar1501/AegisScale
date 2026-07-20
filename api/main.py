@@ -18,10 +18,18 @@ from typing import Any, Final
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from influxdb_client import InfluxDBClient
+from influxdb_client import InfluxDBClient, Point, WritePrecision
+from influxdb_client.client.write_api import SYNCHRONOUS
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
-from schemas import ForecastPoint, ReplicaState, ScalingEvent, TelemetryPoint
+from schemas import (
+    ForecastPoint,
+    OperatorControls,
+    OperatorControlsUpdate,
+    ReplicaState,
+    ScalingEvent,
+    TelemetryPoint,
+)
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -33,6 +41,11 @@ RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
 EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
 
 SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-api")
+
+# Mirrors daemon/predictor.py's OperatorControls defaults, returned by
+# GET /api/v1/controls before any operator has ever written a value.
+DEFAULT_ALPHA: Final[float] = 0.30
+DEFAULT_AUTO_SCALING: Final[bool] = True
 
 RETRY_DELAYS_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0, 8.0)
 MAX_ATTEMPTS: Final[int] = 5
@@ -149,6 +162,21 @@ async def query_records(influx: InfluxDBClient, flux: str) -> list[dict[str, Any
     """Run a Flux query off the event loop and normalize it to plain dicts."""
     tables = await asyncio.to_thread(influx.query_api().query, flux)
     return _records_from_tables(tables)
+
+
+async def write_operator_controls(
+    influx: InfluxDBClient, alpha: float, auto_scaling: bool, ts: datetime
+) -> None:
+    """Persist an operator controls update, read back by the daemon and dashboard."""
+    point = (
+        Point("operator_controls")
+        .field("alpha", alpha)
+        .field("auto_scaling", auto_scaling)
+        .time(ts, WritePrecision.MS)
+    )
+    await asyncio.to_thread(
+        influx.write_api(write_options=SYNCHRONOUS).write, bucket=EVENTS_BUCKET, record=point
+    )
 
 
 # --------------------------------------------------------------------------
@@ -268,3 +296,41 @@ async def get_replicas(
           |> last()
     '''
     return await query_records(influx, flux)
+
+
+# --------------------------------------------------------------------------
+# Operator controls
+# --------------------------------------------------------------------------
+@app.get("/api/v1/controls", response_model=OperatorControls)
+async def get_controls(influx: InfluxDBClient = Depends(get_influx)) -> dict[str, Any]:
+    flux = f'''
+        from(bucket: "{EVENTS_BUCKET}")
+          |> range(start: -24h)
+          |> filter(fn: (r) => r._measurement == "operator_controls")
+          |> last()
+          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+          |> sort(columns: ["_time"])
+    '''
+    records = await query_records(influx, flux)
+    if not records:
+        return {
+            "alpha": DEFAULT_ALPHA,
+            "auto_scaling": DEFAULT_AUTO_SCALING,
+            "updated_at": datetime.now(timezone.utc),
+        }
+    latest = records[-1]
+    return {
+        "alpha": latest["alpha"],
+        "auto_scaling": latest["auto_scaling"],
+        "updated_at": latest["time"],
+    }
+
+
+@app.put("/api/v1/controls", response_model=OperatorControls)
+async def put_controls(
+    update: OperatorControlsUpdate,
+    influx: InfluxDBClient = Depends(get_influx),
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    await write_operator_controls(influx, update.alpha, update.auto_scaling, now)
+    return {"alpha": update.alpha, "auto_scaling": update.auto_scaling, "updated_at": now}

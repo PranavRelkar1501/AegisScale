@@ -8,6 +8,7 @@ lifespan) and instead override the ``get_influx`` dependency directly.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -341,3 +342,75 @@ def test_events_default_window_is_two_hours(client, monkeypatch):
     response = client.get("/api/v1/events")
     assert response.status_code == 200
     assert "range(start: -120m)" in captured["flux"]
+
+
+# --------------------------------------------------------------------------
+# GET /api/v1/controls
+# --------------------------------------------------------------------------
+def test_get_controls_returns_latest_written_values(client, monkeypatch):
+    sample_time = datetime(2026, 7, 19, 12, 20, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        assert 'r._measurement == "operator_controls"' in flux
+        return [{"time": sample_time, "alpha": 0.45, "auto_scaling": False}]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/controls")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["alpha"] == 0.45
+    assert body["auto_scaling"] is False
+
+
+def test_get_controls_returns_defaults_when_none_written(client, monkeypatch):
+    async def fake_query_records(influx, flux):
+        return []
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/controls")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["alpha"] == api_main.DEFAULT_ALPHA
+    assert body["auto_scaling"] == api_main.DEFAULT_AUTO_SCALING
+
+
+# --------------------------------------------------------------------------
+# PUT /api/v1/controls
+# --------------------------------------------------------------------------
+def test_put_controls_writes_point_and_returns_updated_values(client, monkeypatch):
+    captured: dict[str, Any] = {}
+
+    async def fake_write_operator_controls(influx, alpha, auto_scaling, ts):
+        captured["alpha"] = alpha
+        captured["auto_scaling"] = auto_scaling
+
+    monkeypatch.setattr(api_main, "write_operator_controls", fake_write_operator_controls)
+
+    response = client.put("/api/v1/controls", json={"alpha": 0.5, "auto_scaling": False})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["alpha"] == 0.5
+    assert body["auto_scaling"] is False
+    assert captured == {"alpha": 0.5, "auto_scaling": False}
+
+
+def test_put_controls_rejects_alpha_out_of_range(client, monkeypatch):
+    async def fake_write_operator_controls(influx, alpha, auto_scaling, ts):
+        raise AssertionError("should not be called for invalid input")
+
+    monkeypatch.setattr(api_main, "write_operator_controls", fake_write_operator_controls)
+
+    response = client.put("/api/v1/controls", json={"alpha": 1.5, "auto_scaling": True})
+    assert response.status_code == 422
+
+
+def test_put_controls_requires_auto_scaling_field(client, monkeypatch):
+    async def fake_write_operator_controls(influx, alpha, auto_scaling, ts):
+        raise AssertionError("should not be called for invalid input")
+
+    monkeypatch.setattr(api_main, "write_operator_controls", fake_write_operator_controls)
+
+    response = client.put("/api/v1/controls", json={"alpha": 0.5})
+    assert response.status_code == 422
