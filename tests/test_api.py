@@ -58,7 +58,8 @@ def test_health_reports_degraded_when_influx_ping_fails():
         response = TestClient(api_main.app).get("/api/v1/health")
     finally:
         api_main.app.dependency_overrides.clear()
-    assert response.status_code == 200
+    # 503, not 200: probes and load balancers only look at the status code.
+    assert response.status_code == 503
     body = response.json()
     assert body["status"] == "degraded"
     assert body["services"]["influxdb"] == "down"
@@ -465,6 +466,22 @@ def test_get_controls_returns_latest_written_values(client, monkeypatch):
     assert body["auto_scaling"] is False
 
 
+def test_get_controls_falls_back_per_field_when_one_is_missing(client, monkeypatch):
+    # Regression: a record with only one field raised KeyError -> 500.
+    sample_time = datetime(2026, 7, 19, 12, 20, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        return [{"time": sample_time, "alpha": 0.45}]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    response = client.get("/api/v1/controls")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["alpha"] == 0.45
+    assert body["auto_scaling"] == api_main.DEFAULT_AUTO_SCALING
+
+
 def test_get_controls_returns_defaults_when_none_written(client, monkeypatch):
     async def fake_query_records(influx, flux):
         return []
@@ -555,3 +572,25 @@ def test_health_does_not_require_api_key():
     with _make_client(headers=None) as unauthed:
         response = unauthed.get("/api/v1/health")
     assert response.status_code == 200
+
+
+def test_non_ascii_api_key_is_rejected_not_a_server_error():
+    # Regression: secrets.compare_digest raises TypeError on non-ASCII str,
+    # which turned this header into a 500.
+    with _make_client(headers={api_main.API_KEY_HEADER: "caf\xe9".encode("latin-1")}) as c:
+        response = c.get("/api/v1/controls")
+    assert response.status_code == 401
+
+
+def test_protected_endpoints_fail_closed_without_a_configured_key(monkeypatch):
+    monkeypatch.setattr(api_main, "API_KEY", "")
+    with _make_client(headers={api_main.API_KEY_HEADER: ""}) as c:
+        response = c.get("/api/v1/controls")
+    assert response.status_code == 503
+
+
+def test_app_refuses_to_start_without_an_api_key(monkeypatch):
+    monkeypatch.setattr(api_main, "API_KEY", "")
+    with pytest.raises(RuntimeError, match="API_KEY is not set"):
+        with TestClient(api_main.app):  # entering runs the lifespan
+            pass
