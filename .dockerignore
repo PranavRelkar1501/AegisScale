@@ -1,0 +1,17 @@
+# Build context is the repo root (so images can COPY common/). Send only
+# what images need: everything else would be uploaded on every build.
+.git
+.github
+.venv
+venv
+env
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+tests
+*.md
+.vscode
+.idea
+.claude

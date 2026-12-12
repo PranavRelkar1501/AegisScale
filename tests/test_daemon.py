@@ -14,14 +14,10 @@ from typing import Any
 import pytest
 
 import predictor
+from common.constants import SCALING_EVENT_STATUSES
 
 
-_STATUSES = (
-    "PENDING_MOCK_SCALE_OUT",
-    "EXECUTED_SUCCESSFULLY",
-    "PENDING_MANUAL_APPROVAL",
-    "ANOMALY_LOGGED",
-)
+_STATUSES = SCALING_EVENT_STATUSES
 
 
 class _SilentConsumer:

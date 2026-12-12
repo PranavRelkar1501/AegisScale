@@ -14,18 +14,29 @@ data refreshes stream in the background without full-page reruns.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import sys
 from datetime import datetime, timezone
-from typing import Any, Final
+from typing import Final
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
+
+from common.constants import (
+    ALPHA_MAX,
+    ALPHA_MIN,
+    DEFAULT_ALPHA,
+    DEFAULT_AUTO_SCALING,
+    SERVICES,
+    STATUS_ANOMALY_LOGGED,
+    STATUS_EXECUTED,
+    STATUS_PENDING_MANUAL,
+    STATUS_PENDING_SCALE_OUT,
+)
+from common.logs import json_stream_handler
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -35,8 +46,6 @@ INFLUX_TOKEN: Final[str] = os.getenv("INFLUX_TOKEN", "local-dev-super-secret-tok
 INFLUX_ORG: Final[str] = os.getenv("INFLUX_ORG", "autoscaler-org")
 RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
 EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
-
-SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-api")
 
 # Validated dark-surface categorical palette (fixed slot order, never cycled)
 # plus the reserved status yellow for scale-out flashes.
@@ -54,40 +63,14 @@ METRIC_FIELDS: Final[dict[str, tuple[str, str, str]]] = {
     "RAM %": ("ram_percentage", "ram_forecast", "RAM utilization (%)"),
 }
 
-# Mirrors daemon/predictor.py's OperatorControls defaults, used until an
-# operator has written a value.
-DEFAULT_ALPHA: Final[float] = 0.30
-DEFAULT_AUTO_SCALING: Final[bool] = True
-
 FLASH_WINDOW_S: Final[float] = 20.0
 FORECAST_HORIZON_MIN: Final[int] = 15
-
-class JsonLogFormatter(logging.Formatter):
-    """Structured single-line JSON log records, same shape as the other services.
-
-    Built with json.dumps: the previous %-style template produced invalid
-    JSON whenever a message or traceback contained a quote or newline.
-    """
-
-    def format(self, record: logging.LogRecord) -> str:
-        payload: dict[str, Any] = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-        }
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(payload)
-
 
 logger = logging.getLogger("dashboard")
 # Streamlit re-executes this whole script on every interaction; without the
 # guard each rerun would attach another handler and duplicate every line.
 if not logger.handlers:
-    _handler = logging.StreamHandler(sys.stdout)
-    _handler.setFormatter(JsonLogFormatter())
-    logger.addHandler(_handler)
+    logger.addHandler(json_stream_handler())
     logger.setLevel(logging.INFO)
     logger.propagate = False  # keep Streamlit's own root config out of it
 
@@ -180,7 +163,7 @@ def read_operator_controls() -> tuple[float, bool]:
     # field's latest non-null value rather than just the newest row.
     df = df.sort_values("_time")
     if "alpha" in df.columns and not (values := df["alpha"].dropna()).empty:
-        alpha = min(1.0, max(0.01, float(values.iloc[-1])))
+        alpha = min(ALPHA_MAX, max(ALPHA_MIN, float(values.iloc[-1])))
     if "auto_scaling" in df.columns and not (values := df["auto_scaling"].dropna()).empty:
         auto_scaling = bool(values.iloc[-1])
     return alpha, auto_scaling
@@ -243,10 +226,10 @@ def build_postmortem(row: pd.Series) -> str:
 
 
 STATUS_BADGES: Final[dict[str, str]] = {
-    "PENDING_MOCK_SCALE_OUT": "🟡 PENDING_MOCK_SCALE_OUT",
-    "EXECUTED_SUCCESSFULLY": "🟢 EXECUTED_SUCCESSFULLY",
-    "PENDING_MANUAL_APPROVAL": "🟠 PENDING_MANUAL_APPROVAL",
-    "ANOMALY_LOGGED": "🔵 ANOMALY_LOGGED",
+    STATUS_PENDING_SCALE_OUT: f"🟡 {STATUS_PENDING_SCALE_OUT}",
+    STATUS_EXECUTED: f"🟢 {STATUS_EXECUTED}",
+    STATUS_PENDING_MANUAL: f"🟠 {STATUS_PENDING_MANUAL}",
+    STATUS_ANOMALY_LOGGED: f"🔵 {STATUS_ANOMALY_LOGGED}",
 }
 
 
@@ -308,7 +291,7 @@ with st.sidebar:
     st.header("⚙️ System Knobs")
     alpha = st.slider(
         "Model Anomaly Sensitivity Alpha",
-        min_value=0.01, max_value=1.0, step=0.01,
+        min_value=ALPHA_MIN, max_value=ALPHA_MAX, step=0.01,
         key="alpha",
         on_change=_on_alpha_change,
         help="Higher alpha lowers the model-confidence gate the daemon requires "
@@ -405,7 +388,7 @@ def topology_panel() -> None:
     if not recent_events.empty and "system_status" in recent_events.columns:
         now = pd.Timestamp.now(tz="UTC")
         pending = recent_events[
-            (recent_events["system_status"] == "PENDING_MOCK_SCALE_OUT")
+            (recent_events["system_status"] == STATUS_PENDING_SCALE_OUT)
             & ((now - recent_events["_time"]).dt.total_seconds() < FLASH_WINDOW_S)
         ]
         flashing = set(pending["target_service"].astype(str))

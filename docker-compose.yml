@@ -61,7 +61,8 @@ services:
 
   streamer:
     build:
-      context: ./streamer
+      context: .            # repo root, so the image can COPY common/
+      dockerfile: streamer/Dockerfile
     container_name: telemetry-streamer
     restart: unless-stopped
     environment:
@@ -75,7 +76,8 @@ services:
 
   daemon:
     build:
-      context: ./daemon
+      context: .            # repo root, so the image can COPY common/
+      dockerfile: daemon/Dockerfile
     container_name: predictor-daemon
     restart: unless-stopped
     environment:
@@ -96,7 +98,8 @@ services:
 
   app:
     build:
-      context: ./app
+      context: .            # repo root, so the image can COPY common/
+      dockerfile: app/Dockerfile
     container_name: monitoring-dashboard
     restart: unless-stopped
     ports:
@@ -115,7 +118,8 @@ services:
 
   api:
     build:
-      context: ./api
+      context: .            # repo root, so the image can COPY common/
+      dockerfile: api/Dockerfile
     container_name: predictor-api
     restart: unless-stopped
     ports:

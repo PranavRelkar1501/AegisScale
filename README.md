@@ -227,6 +227,13 @@ running tests and quick syntax checks locally; each service's own
 (`.github/workflows/ci.yml`) runs the same `pytest` suite plus a compile
 check on every push.
 
+Code shared by every service lives in `common/`: the service list,
+control defaults and event-status names (`constants.py`), JSON logging
+(`logs.py`), connection retry with backoff (`retry.py`) and the InfluxDB
+bootstrap (`influx.py`). Each image copies it next to its entrypoint, so
+every service is built with the **repo root** as its Docker build context
+(`.dockerignore` keeps `.venv`, `.git` and tests out of it).
+
 To tune the simulation: anomaly cadence lives at the top of
 `streamer/main.py` (`FLASH_SALE_PERIOD_S`, `MEMORY_LEAK_PERIOD_S`); model
 thresholds and cooldowns live at the top of `daemon/predictor.py`.
