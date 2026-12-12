@@ -84,13 +84,18 @@ named Docker volumes; all containers share one isolated bridge network.
    projected RPS ≥ 900 (85 % of the 1,060 req/s rated capacity) **and**
    confidence exceeds the operator gate (0.80 at default alpha 0.30), the
    daemon writes a scaling event with status `PENDING_MOCK_SCALE_OUT`,
-   bumps the mock replica registry (e.g. 2 → 5, capped at 10), and ~2 s later
+   bumps the mock replica registry (e.g. 2 → 5, capped at 10), and ~2 s later (in a
+   background task, so forecasting for other services never waits on it)
    confirms `EXECUTED_SUCCESSFULLY`.
 4. A monotonic RAM trend projected past 90 % raises an `ALERT_MEMORY_PRESSURE`
    anomaly record (restart signature — no horizontal scaling), which feeds the
    root-cause panel.
-5. After 3 minutes without alerts a service scales back in one replica per
-   prediction cycle, down to the floor of 2.
+5. Scale-in is deliberately slower than scale-out. In a prediction cycle
+   where no breach is projected, a service whose last replica change was
+   more than 3 minutes ago drops **one** replica, which restarts that
+   3-minute clock. So 5 → 2 takes about 9 minutes, down to the floor of 2.
+   (Fast scale-out, slow scale-in avoids flapping: thrashing replicas up and
+   down on a noisy signal.)
 
 ### Operator knobs (sidebar → daemon feedback loop)
 
@@ -155,6 +160,10 @@ be unique.
   sliding-window reads snapshot the deque; all blocking InfluxDB I/O is
   dispatched through `asyncio.to_thread` so the event loop never stalls.
 * **Malformed payloads** are logged and dropped, never crash the consumer.
+* **Graceful shutdown**: on SIGTERM the daemon stops immediately even if no
+  telemetry is arriving, lets in-flight scale-out confirmations finish, then
+  closes Kafka and InfluxDB. If either loop crashes, the error is re-raised
+  so the container exits non-zero and Docker restarts it.
 
 ## Design notes / deliberate deviations
 
