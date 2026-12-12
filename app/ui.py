@@ -53,6 +53,11 @@ METRIC_FIELDS: Final[dict[str, tuple[str, str, str]]] = {
     "RAM %": ("ram_percentage", "ram_forecast", "RAM utilization (%)"),
 }
 
+# Mirrors daemon/predictor.py's OperatorControls defaults, used until an
+# operator has written a value.
+DEFAULT_ALPHA: Final[float] = 0.30
+DEFAULT_AUTO_SCALING: Final[bool] = True
+
 FLASH_WINDOW_S: Final[float] = 20.0
 FORECAST_HORIZON_MIN: Final[int] = 15
 
@@ -129,6 +134,30 @@ def scaling_events(window: str = "-2h") -> pd.DataFrame:
     if df.empty:
         return df
     return df.sort_values("_time", ascending=False)
+
+
+def read_operator_controls() -> tuple[float, bool]:
+    """Latest operator controls, from whoever wrote them (this UI or the API).
+
+    Same query and 24h lookback the daemon uses, so the sidebar shows what
+    the daemon is actually acting on. Falls back to the daemon's defaults.
+    """
+    df = query_frame(f'''
+        from(bucket: "{EVENTS_BUCKET}")
+          |> range(start: -24h)
+          |> filter(fn: (r) => r._measurement == "operator_controls")
+          |> last()
+          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+    ''')
+    alpha, auto_scaling = DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
+    if df.empty:
+        return alpha, auto_scaling
+    latest = df.sort_values("_time").iloc[-1]
+    if "alpha" in latest and pd.notna(latest["alpha"]):
+        alpha = min(1.0, max(0.01, float(latest["alpha"])))
+    if "auto_scaling" in latest and pd.notna(latest["auto_scaling"]):
+        auto_scaling = bool(latest["auto_scaling"])
+    return alpha, auto_scaling
 
 
 def write_operator_controls(alpha: float, auto_scaling: bool) -> None:
@@ -226,27 +255,37 @@ st.caption(
     f"Forecast horizon: T+{FORECAST_HORIZON_MIN} minutes."
 )
 
+def _on_controls_change() -> None:
+    """Persist the knobs, only ever in response to an operator moving one."""
+    write_operator_controls(st.session_state["alpha"], st.session_state["auto_scaling"])
+
+
+# Seed the widgets from the stored controls once per browser session.
+# Writing on page load instead would reset any value set through
+# PUT /api/v1/controls (or by another open dashboard) back to the widget
+# defaults every time someone opened the page.
+if "alpha" not in st.session_state:
+    st.session_state["alpha"], st.session_state["auto_scaling"] = read_operator_controls()
+
 with st.sidebar:
     st.header("⚙️ System Knobs")
     alpha = st.slider(
         "Model Anomaly Sensitivity Alpha",
-        min_value=0.01, max_value=1.0, value=0.30, step=0.01,
+        min_value=0.01, max_value=1.0, step=0.01,
+        key="alpha",
+        on_change=_on_controls_change,
         help="Higher alpha lowers the model-confidence gate the daemon requires "
              "before raising a predictive scaling alert.",
     )
     auto_scaling = st.toggle(
         "Automated AI Scaling",
-        value=True,
+        key="auto_scaling",
+        on_change=_on_controls_change,
         help="Off = Manual Intervention Override Mode: alerts are logged as "
              "PENDING_MANUAL_APPROVAL and no replicas are mutated.",
     )
     mode_label = "🤖 Automated AI Scaling" if auto_scaling else "🧑‍🔧 Manual Intervention Override"
     st.info(f"Active mode: **{mode_label}**")
-
-    last_written: tuple[float, bool] | None = st.session_state.get("last_controls")
-    if last_written != (alpha, auto_scaling):
-        write_operator_controls(alpha, auto_scaling)
-        st.session_state["last_controls"] = (alpha, auto_scaling)
 
 
 # --------------------------------------------------------------------------
