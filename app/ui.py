@@ -14,11 +14,12 @@ data refreshes stream in the background without full-page reruns.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
 from datetime import datetime, timezone
-from typing import Final
+from typing import Any, Final
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -61,12 +62,34 @@ DEFAULT_AUTO_SCALING: Final[bool] = True
 FLASH_WINDOW_S: Final[float] = 20.0
 FORECAST_HORIZON_MIN: Final[int] = 15
 
-logging.basicConfig(
-    stream=sys.stdout,
-    level=logging.INFO,
-    format='{"ts":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","message":"%(message)s"}',
-)
+class JsonLogFormatter(logging.Formatter):
+    """Structured single-line JSON log records, same shape as the other services.
+
+    Built with json.dumps: the previous %-style template produced invalid
+    JSON whenever a message or traceback contained a quote or newline.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload)
+
+
 logger = logging.getLogger("dashboard")
+# Streamlit re-executes this whole script on every interaction; without the
+# guard each rerun would attach another handler and duplicate every line.
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(JsonLogFormatter())
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False  # keep Streamlit's own root config out of it
 
 
 # --------------------------------------------------------------------------
@@ -152,26 +175,35 @@ def read_operator_controls() -> tuple[float, bool]:
     alpha, auto_scaling = DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
     if df.empty:
         return alpha, auto_scaling
-    latest = df.sort_values("_time").iloc[-1]
-    if "alpha" in latest and pd.notna(latest["alpha"]):
-        alpha = min(1.0, max(0.01, float(latest["alpha"])))
-    if "auto_scaling" in latest and pd.notna(latest["auto_scaling"]):
-        auto_scaling = bool(latest["auto_scaling"])
+    # Fields are written independently, so last() can return them at
+    # different timestamps, i.e. on different pivoted rows. Take each
+    # field's latest non-null value rather than just the newest row.
+    df = df.sort_values("_time")
+    if "alpha" in df.columns and not (values := df["alpha"].dropna()).empty:
+        alpha = min(1.0, max(0.01, float(values.iloc[-1])))
+    if "auto_scaling" in df.columns and not (values := df["auto_scaling"].dropna()).empty:
+        auto_scaling = bool(values.iloc[-1])
     return alpha, auto_scaling
 
 
-def write_operator_controls(alpha: float, auto_scaling: bool) -> None:
-    point = (
-        Point("operator_controls")
-        .field("alpha", float(alpha))
-        .field("auto_scaling", bool(auto_scaling))
-        .time(datetime.now(timezone.utc), WritePrecision.MS)
-    )
+def write_operator_controls(
+    *, alpha: float | None = None, auto_scaling: bool | None = None
+) -> None:
+    """Write only the knob(s) given.
+
+    Writing both on every change let a stale tab revert a value that was
+    changed elsewhere (e.g. moving alpha also re-wrote an old auto_scaling).
+    """
+    point = Point("operator_controls").time(datetime.now(timezone.utc), WritePrecision.MS)
+    if alpha is not None:
+        point = point.field("alpha", float(alpha))
+    if auto_scaling is not None:
+        point = point.field("auto_scaling", bool(auto_scaling))
     try:
         influx_client().write_api(write_options=SYNCHRONOUS).write(
             bucket=EVENTS_BUCKET, record=point
         )
-        logger.info("Operator controls updated: alpha=%.2f auto=%s", alpha, auto_scaling)
+        logger.info("Operator controls updated: alpha=%s auto_scaling=%s", alpha, auto_scaling)
     except Exception:  # noqa: BLE001
         logger.exception("Failed writing operator controls")
 
@@ -255,9 +287,14 @@ st.caption(
     f"Forecast horizon: T+{FORECAST_HORIZON_MIN} minutes."
 )
 
-def _on_controls_change() -> None:
-    """Persist the knobs, only ever in response to an operator moving one."""
-    write_operator_controls(st.session_state["alpha"], st.session_state["auto_scaling"])
+def _on_alpha_change() -> None:
+    """Persist alpha, only ever in response to an operator moving the slider."""
+    write_operator_controls(alpha=st.session_state["alpha"])
+
+
+def _on_auto_scaling_change() -> None:
+    """Persist the scaling mode, only ever in response to an operator flipping it."""
+    write_operator_controls(auto_scaling=st.session_state["auto_scaling"])
 
 
 # Seed the widgets from the stored controls once per browser session.
@@ -273,14 +310,14 @@ with st.sidebar:
         "Model Anomaly Sensitivity Alpha",
         min_value=0.01, max_value=1.0, step=0.01,
         key="alpha",
-        on_change=_on_controls_change,
+        on_change=_on_alpha_change,
         help="Higher alpha lowers the model-confidence gate the daemon requires "
              "before raising a predictive scaling alert.",
     )
     auto_scaling = st.toggle(
         "Automated AI Scaling",
         key="auto_scaling",
-        on_change=_on_controls_change,
+        on_change=_on_auto_scaling_change,
         help="Off = Manual Intervention Override Mode: alerts are logged as "
              "PENDING_MANUAL_APPROVAL and no replicas are mutated.",
     )

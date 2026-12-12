@@ -382,15 +382,20 @@ async def get_controls(influx: InfluxDBClient = Depends(get_influx)) -> dict[str
             "auto_scaling": DEFAULT_AUTO_SCALING,
             "updated_at": datetime.now(timezone.utc),
         }
-    # A record can lack a field (e.g. only one of them inside the 24h
-    # window); fall back per field instead of a KeyError -> 500.
-    latest = records[-1]
-    alpha = latest.get("alpha")
-    auto_scaling = latest.get("auto_scaling")
+    # Fields can be written independently (the dashboard writes only the
+    # knob that moved), so last() can return them at different timestamps,
+    # i.e. on different pivoted rows. Merge rows oldest -> newest so each
+    # field takes its latest value; a field absent in the window falls back
+    # to its default.
+    merged: dict[str, Any] = {}
+    for record in records:
+        merged.update({k: v for k, v in record.items() if v is not None})
+    alpha = merged.get("alpha")
+    auto_scaling = merged.get("auto_scaling")
     return {
         "alpha": DEFAULT_ALPHA if alpha is None else alpha,
         "auto_scaling": DEFAULT_AUTO_SCALING if auto_scaling is None else auto_scaling,
-        "updated_at": latest.get("time", datetime.now(timezone.utc)),
+        "updated_at": merged.get("time", datetime.now(timezone.utc)),
     }
 
 
