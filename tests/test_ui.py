@@ -132,3 +132,24 @@ def test_widgets_merge_fields_written_at_different_times():
     at = _run(fake)
     assert at.slider(key="alpha").value == pytest.approx(0.55)
     assert at.toggle(key="auto_scaling").value is False
+
+
+def test_dashboard_logs_are_valid_json_even_with_quotes():
+    # Regression: the old %-format template broke on quotes in messages.
+    import json
+    import logging
+
+    fake = _FakeInflux(stored=None)
+    with patch("influxdb_client.InfluxDBClient", fake):
+        at = AppTest.from_file(UI_SCRIPT, default_timeout=30).run()
+        at.run()  # a rerun must not attach a second handler
+    logger = logging.getLogger("dashboard")
+    assert len(logger.handlers) == 1
+
+    record = logger.makeRecord(
+        "dashboard", logging.ERROR, __file__, 1,
+        'Flux query failed: unexpected token "}"\nat line 3', None, None,
+    )
+    parsed = json.loads(logger.handlers[0].format(record))
+    assert parsed["message"] == 'Flux query failed: unexpected token "}"\nat line 3'
+    assert parsed["level"] == "ERROR"

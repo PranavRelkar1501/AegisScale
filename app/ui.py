@@ -14,11 +14,12 @@ data refreshes stream in the background without full-page reruns.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
 from datetime import datetime, timezone
-from typing import Final
+from typing import Any, Final
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -61,12 +62,34 @@ DEFAULT_AUTO_SCALING: Final[bool] = True
 FLASH_WINDOW_S: Final[float] = 20.0
 FORECAST_HORIZON_MIN: Final[int] = 15
 
-logging.basicConfig(
-    stream=sys.stdout,
-    level=logging.INFO,
-    format='{"ts":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","message":"%(message)s"}',
-)
+class JsonLogFormatter(logging.Formatter):
+    """Structured single-line JSON log records, same shape as the other services.
+
+    Built with json.dumps: the previous %-style template produced invalid
+    JSON whenever a message or traceback contained a quote or newline.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload)
+
+
 logger = logging.getLogger("dashboard")
+# Streamlit re-executes this whole script on every interaction; without the
+# guard each rerun would attach another handler and duplicate every line.
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(JsonLogFormatter())
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False  # keep Streamlit's own root config out of it
 
 
 # --------------------------------------------------------------------------
