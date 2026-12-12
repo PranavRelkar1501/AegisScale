@@ -7,12 +7,8 @@ controls from InfluxDB and exposes them over HTTP with OpenAPI docs.
 from __future__ import annotations
 
 import asyncio
-
-import json
-import logging
 import os
 import secrets
-import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Final
@@ -22,8 +18,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import APIKeyHeader
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
-from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
+from common.constants import (
+    DEFAULT_ALPHA,
+    DEFAULT_AUTO_SCALING,
+    SCALING_EVENT_STATUSES,
+    SERVICES,
+)
+from common.influx import connect_influx as _connect_influx
+from common.logs import configure_logging
 from schemas import (
     ForecastPoint,
     OperatorControls,
@@ -47,79 +50,16 @@ EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
 API_KEY: Final[str] = os.getenv("API_KEY", "")
 API_KEY_HEADER: Final[str] = "X-API-Key"
 
-SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-api")
-
-# Mirrors the system_status values daemon/predictor.py actually writes
-# (see also app/ui.py's STATUS_BADGES, which keys off the same set).
-SCALING_EVENT_STATUSES: Final[tuple[str, ...]] = (
-    "PENDING_MOCK_SCALE_OUT",
-    "EXECUTED_SUCCESSFULLY",
-    "PENDING_MANUAL_APPROVAL",
-    "ANOMALY_LOGGED",
-)
-
-# Mirrors daemon/predictor.py's OperatorControls defaults, returned by
-# GET /api/v1/controls before any operator has ever written a value.
-DEFAULT_ALPHA: Final[float] = 0.30
-DEFAULT_AUTO_SCALING: Final[bool] = True
-
-RETRY_DELAYS_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0, 8.0)
-MAX_ATTEMPTS: Final[int] = 5
-
-
-class JsonLogFormatter(logging.Formatter):
-    """Structured single-line JSON log records for console consumption."""
-
-    def format(self, record: logging.LogRecord) -> str:
-        payload: dict[str, Any] = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-        }
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(payload)
-
-
-def configure_logging() -> logging.Logger:
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonLogFormatter())
-    root = logging.getLogger()
-    root.handlers.clear()
-    root.addHandler(handler)
-    root.setLevel(logging.INFO)
-    return logging.getLogger("api")
-
-
-logger = configure_logging()
+logger = configure_logging("api")
 
 
 # --------------------------------------------------------------------------
 # InfluxDB connection bootstrap with exponential backoff
 # --------------------------------------------------------------------------
 async def connect_influx() -> InfluxDBClient:
-    last_error: Exception | None = None
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG, timeout=10_000)
-        try:
-            healthy = await asyncio.to_thread(client.ping)
-            if not healthy:
-                raise ConnectionError("InfluxDB ping returned unhealthy")
-            logger.info("Connected to InfluxDB at %s (attempt %d)", INFLUX_URL, attempt)
-            return client
-        except (ConnectionError, OSError, Urllib3HTTPError, Exception) as exc:  # noqa: BLE001
-            last_error = exc
-            client.close()
-            if attempt == MAX_ATTEMPTS:
-                break
-            delay = RETRY_DELAYS_S[min(attempt - 1, len(RETRY_DELAYS_S) - 1)]
-            logger.warning(
-                "InfluxDB unavailable (attempt %d/%d): %s — retrying in %.0fs",
-                attempt, MAX_ATTEMPTS, exc, delay,
-            )
-            await asyncio.sleep(delay)
-    raise SystemExit(f"FATAL: could not reach InfluxDB after {MAX_ATTEMPTS} attempts: {last_error}")
+    return await _connect_influx(
+        url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG, logger=logger
+    )
 
 
 # --------------------------------------------------------------------------

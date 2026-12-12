@@ -16,19 +16,21 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import math
 import os
 import random
 import signal
-import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Final, Awaitable
 
 from aiokafka import AIOKafkaProducer  # type: ignore[import]
-from aiokafka.errors import KafkaConnectionError, KafkaError  # type: ignore[import]
+from aiokafka.errors import KafkaError  # type: ignore[import]
+
+from common.constants import SERVICES as SERVICE_NAMES
+from common.logs import configure_logging
+from common.retry import retry_with_backoff
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -47,36 +49,7 @@ MEMORY_LEAK_PERIOD_S: Final[float] = 420.0  # every 7 minutes
 MEMORY_LEAK_CEILING: Final[float] = 95.0
 MEMORY_LEAK_RATE_PCT_S: Final[float] = (MEMORY_LEAK_CEILING - 45.0) / 300.0
 
-RETRY_DELAYS_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0, 8.0)
-MAX_ATTEMPTS: Final[int] = 5
-
-
-class JsonLogFormatter(logging.Formatter):
-    """Structured single-line JSON log records for console consumption."""
-
-    def format(self, record: logging.LogRecord) -> str:
-        payload: dict[str, Any] = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-        }
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(payload)
-
-
-def configure_logging() -> logging.Logger:
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonLogFormatter())
-    root = logging.getLogger()
-    root.handlers.clear()
-    root.addHandler(handler)
-    root.setLevel(logging.INFO)
-    return logging.getLogger("streamer")
-
-
-logger = configure_logging()
+logger = configure_logging("streamer")
 
 
 # --------------------------------------------------------------------------
@@ -94,10 +67,8 @@ class ServiceProfile:
     replicas: int = 2
 
 
-SERVICES: Final[tuple[ServiceProfile, ...]] = (
-    ServiceProfile(name="auth-service"),
-    ServiceProfile(name="payment-gateway"),
-    ServiceProfile(name="order-api"),
+SERVICES: Final[tuple[ServiceProfile, ...]] = tuple(
+    ServiceProfile(name=name) for name in SERVICE_NAMES
 )
 
 
@@ -161,8 +132,8 @@ def json_serializer(value: dict[str, Any]) -> bytes:
 # --------------------------------------------------------------------------
 async def connect_producer() -> AIOKafkaProducer:
     """Connect to Redpanda, retrying with 1s/2s/4s/8s backoff (5 attempts)."""
-    last_error: Exception | None = None
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+
+    async def attempt() -> AIOKafkaProducer:
         producer = AIOKafkaProducer(
             bootstrap_servers=KAFKA_BOOTSTRAP,
             value_serializer=json_serializer,
@@ -172,20 +143,17 @@ async def connect_producer() -> AIOKafkaProducer:
         )
         try:
             await producer.start()
-            logger.info("Connected to Redpanda at %s (attempt %d)", KAFKA_BOOTSTRAP, attempt)
-            return producer
-        except (KafkaConnectionError, KafkaError, OSError) as exc:
-            last_error = exc
+        except BaseException:
             await producer.stop()
-            if attempt == MAX_ATTEMPTS:
-                break
-            delay = RETRY_DELAYS_S[min(attempt - 1, len(RETRY_DELAYS_S) - 1)]
-            logger.warning(
-                "Redpanda unavailable (attempt %d/%d): %s — retrying in %.0fs",
-                attempt, MAX_ATTEMPTS, exc, delay,
-            )
-            await asyncio.sleep(delay)
-    raise SystemExit(f"FATAL: could not reach Redpanda after {MAX_ATTEMPTS} attempts: {last_error}")
+            raise
+        return producer
+
+    return await retry_with_backoff(
+        attempt,
+        target=f"Redpanda at {KAFKA_BOOTSTRAP}",
+        logger=logger,
+        retry_on=(KafkaError, OSError),  # KafkaConnectionError is a KafkaError
+    )
 
 
 # --------------------------------------------------------------------------

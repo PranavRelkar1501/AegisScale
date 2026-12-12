@@ -5,9 +5,11 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /srv
 
-COPY requirements.txt .
+# Build context is the repo root (see docker-compose.yml).
+COPY streamer/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py .
+COPY common/ ./common/
+COPY streamer/main.py .
 
 CMD ["python", "main.py"]

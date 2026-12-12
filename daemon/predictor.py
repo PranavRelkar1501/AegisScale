@@ -14,9 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
+import os
 import signal
-import sys
 import time
 import uuid
 from collections import deque
@@ -26,16 +25,29 @@ from typing import Any, Coroutine, Final, cast
 
 import numpy as np
 from aiokafka import AIOKafkaConsumer
-from aiokafka.errors import KafkaConnectionError, KafkaError
+from aiokafka.errors import KafkaError
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 from sklearn.linear_model import LinearRegression
-from urllib3.exceptions import HTTPError as Urllib3HTTPError
+
+from common.constants import (
+    ALPHA_MAX,
+    ALPHA_MIN,
+    DEFAULT_ALPHA,
+    DEFAULT_AUTO_SCALING,
+    SERVICES,
+    STATUS_ANOMALY_LOGGED,
+    STATUS_EXECUTED,
+    STATUS_PENDING_MANUAL,
+    STATUS_PENDING_SCALE_OUT,
+)
+from common.influx import connect_influx as _connect_influx
+from common.logs import configure_logging
+from common.retry import retry_with_backoff
 
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
-import os
 
 KAFKA_BOOTSTRAP: Final[str] = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "redpanda:29092")
 TELEMETRY_TOPIC: Final[str] = os.getenv("TELEMETRY_TOPIC", "system-telemetry")
@@ -44,8 +56,6 @@ INFLUX_TOKEN: Final[str] = os.getenv("INFLUX_TOKEN", "local-dev-super-secret-tok
 INFLUX_ORG: Final[str] = os.getenv("INFLUX_ORG", "autoscaler-org")
 RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
 EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
-
-SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-api")
 
 WINDOW_SECONDS: Final[float] = 60.0
 PREDICTION_INTERVAL_S: Final[float] = 5.0
@@ -58,7 +68,6 @@ CPU_BREACH_THRESHOLD: Final[float] = 0.85 * CPU_CAPACITY   # 85.0
 RPS_BREACH_THRESHOLD: Final[float] = 0.85 * RPS_CAPACITY   # ~900
 RAM_PRESSURE_THRESHOLD: Final[float] = 90.0       # anomaly-only alert channel
 
-DEFAULT_ALPHA: Final[float] = 0.30
 DEFAULT_CONFIDENCE_GATE: Final[float] = 0.80
 
 MIN_REPLICAS: Final[int] = 2
@@ -68,37 +77,7 @@ ALERT_COOLDOWN_S: Final[float] = 90.0
 SCALE_IN_IDLE_S: Final[float] = 180.0
 MOCK_ACTUATION_DELAY_S: Final[float] = 2.0     # PENDING -> EXECUTED latency
 
-RETRY_DELAYS_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0, 8.0)
-MAX_ATTEMPTS: Final[int] = 5
-
-
-class JsonLogFormatter(logging.Formatter):
-    """Structured single-line JSON log records for console consumption."""
-
-    def format(self, record: logging.LogRecord) -> str:
-        payload: dict[str, Any] = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-        }
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(payload)
-
-
-def configure_logging() -> logging.Logger:
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonLogFormatter())
-    root = logging.getLogger()
-    root.handlers.clear()
-    root.addHandler(handler)
-    root.setLevel(logging.INFO)
-    logging.getLogger("aiokafka").setLevel(logging.WARNING)
-    return logging.getLogger("predictor")
-
-
-logger = configure_logging()
+logger = configure_logging("predictor", quiet=("aiokafka",))
 
 
 # --------------------------------------------------------------------------
@@ -190,8 +169,7 @@ class ReplicaRegistry:
 # Connection bootstrap with exponential backoff
 # --------------------------------------------------------------------------
 async def connect_consumer() -> AIOKafkaConsumer:
-    last_error: Exception | None = None
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    async def attempt() -> AIOKafkaConsumer:
         consumer = AIOKafkaConsumer(
             TELEMETRY_TOPIC,
             bootstrap_servers=KAFKA_BOOTSTRAP,
@@ -202,44 +180,23 @@ async def connect_consumer() -> AIOKafkaConsumer:
         )
         try:
             await consumer.start()
-            logger.info("Connected Kafka consumer to %s (attempt %d)", KAFKA_BOOTSTRAP, attempt)
-            return consumer
-        except (KafkaConnectionError, KafkaError, OSError) as exc:
-            last_error = exc
+        except BaseException:
             await consumer.stop()
-            if attempt == MAX_ATTEMPTS:
-                break
-            delay = RETRY_DELAYS_S[min(attempt - 1, len(RETRY_DELAYS_S) - 1)]
-            logger.warning(
-                "Redpanda unavailable (attempt %d/%d): %s — retrying in %.0fs",
-                attempt, MAX_ATTEMPTS, exc, delay,
-            )
-            await asyncio.sleep(delay)
-    raise SystemExit(f"FATAL: could not reach Redpanda after {MAX_ATTEMPTS} attempts: {last_error}")
+            raise
+        return consumer
+
+    return await retry_with_backoff(
+        attempt,
+        target=f"Redpanda at {KAFKA_BOOTSTRAP}",
+        logger=logger,
+        retry_on=(KafkaError, OSError),  # KafkaConnectionError is a KafkaError
+    )
 
 
 async def connect_influx() -> InfluxDBClient:
-    last_error: Exception | None = None
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG, timeout=10_000)
-        try:
-            healthy = await asyncio.to_thread(client.ping)
-            if not healthy:
-                raise ConnectionError("InfluxDB ping returned unhealthy")
-            logger.info("Connected to InfluxDB at %s (attempt %d)", INFLUX_URL, attempt)
-            return client
-        except (ConnectionError, OSError, Urllib3HTTPError, Exception) as exc:  # noqa: BLE001
-            last_error = exc
-            client.close()
-            if attempt == MAX_ATTEMPTS:
-                break
-            delay = RETRY_DELAYS_S[min(attempt - 1, len(RETRY_DELAYS_S) - 1)]
-            logger.warning(
-                "InfluxDB unavailable (attempt %d/%d): %s — retrying in %.0fs",
-                attempt, MAX_ATTEMPTS, exc, delay,
-            )
-            await asyncio.sleep(delay)
-    raise SystemExit(f"FATAL: could not reach InfluxDB after {MAX_ATTEMPTS} attempts: {last_error}")
+    return await _connect_influx(
+        url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG, logger=logger
+    )
 
 
 async def ensure_bucket(client: InfluxDBClient, bucket_name: str) -> None:
@@ -307,7 +264,7 @@ def new_event_id(action: str) -> str:
 @dataclass
 class OperatorControls:
     alpha: float = DEFAULT_ALPHA
-    auto_scaling: bool = True
+    auto_scaling: bool = DEFAULT_AUTO_SCALING
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -384,7 +341,7 @@ class PredictorDaemon:
                 alpha = record.values.get("alpha")
                 auto = record.values.get("auto_scaling")
                 if alpha is not None:
-                    self.controls.alpha = float(np.clip(float(alpha), 0.01, 1.0))
+                    self.controls.alpha = float(np.clip(float(alpha), ALPHA_MIN, ALPHA_MAX))
                 if auto is not None:
                     self.controls.auto_scaling = bool(auto)
                 record_time = record.get_time()
@@ -496,14 +453,14 @@ class PredictorDaemon:
             # Memory pressure is a restart signature, not horizontal scaling.
             snapshot = await self.registry.snapshot()
             before = after = snapshot[service]
-            action, status = "ALERT_MEMORY_PRESSURE", "ANOMALY_LOGGED"
+            action, status = "ALERT_MEMORY_PRESSURE", STATUS_ANOMALY_LOGGED
         elif not self.controls.auto_scaling:
             snapshot = await self.registry.snapshot()
             before = after = snapshot[service]
-            action, status = "SCALE_OUT", "PENDING_MANUAL_APPROVAL"
+            action, status = "SCALE_OUT", STATUS_PENDING_MANUAL
         else:
             action = "SCALE_OUT"
-            status = "PENDING_MOCK_SCALE_OUT"
+            status = STATUS_PENDING_SCALE_OUT
             before, after = await self.registry.scale_out(service)
 
         event_id = new_event_id(action)
@@ -523,7 +480,7 @@ class PredictorDaemon:
             event_id, service, metric_context, before, after, status,
         )
 
-        if status == "PENDING_MOCK_SCALE_OUT":
+        if status == STATUS_PENDING_SCALE_OUT:
             # Confirm in the background: awaiting the mock actuation delay
             # here would stall the prediction loop, i.e. forecasting for
             # *every* service, for the whole delay.
@@ -562,7 +519,7 @@ class PredictorDaemon:
             action=action,
             before=before,
             after=after,
-            status="EXECUTED_SUCCESSFULLY",
+            status=STATUS_EXECUTED,
         )
 
     def _spawn_background(self, coro: Coroutine[Any, Any, None], *, name: str) -> None:

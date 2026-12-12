@@ -16,6 +16,10 @@ from types import ModuleType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# Every service imports the shared ``common`` package. In containers it sits
+# next to the entrypoint in /srv; here, the repo root provides it.
+sys.path.insert(0, str(REPO_ROOT))
+
 
 def _load(module_name: str, file_path: Path) -> ModuleType:
     spec = importlib.util.spec_from_file_location(module_name, file_path)

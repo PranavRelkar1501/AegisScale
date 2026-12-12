@@ -5,10 +5,12 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /srv
 
-COPY requirements.txt .
+# Build context is the repo root (see docker-compose.yml).
+COPY api/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY common/ ./common/
+COPY api/main.py api/schemas.py ./
 
 EXPOSE 8000
 
