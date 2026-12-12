@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import numpy as np
 import pytest
@@ -23,6 +24,20 @@ def test_confidence_gate_higher_alpha_is_more_sensitive():
 def test_confidence_gate_clamped_to_bounds():
     assert predictor.confidence_gate(0.0) == pytest.approx(0.95)
     assert predictor.confidence_gate(5.0) == pytest.approx(0.50)
+
+
+def test_new_event_id_format_reflects_action():
+    event_id = predictor.new_event_id("SCALE_OUT")
+    assert re.fullmatch(r"evt_[0-9a-f]{12}_scale_out", event_id)
+    assert predictor.new_event_id("ALERT_MEMORY_PRESSURE").endswith("_alert_memory_pressure")
+
+
+def test_new_event_id_does_not_collide():
+    # The old evt_<4 random digits> scheme had a ~50% collision chance by
+    # ~118 events; the dashboard dedupes on event_id, so a collision
+    # silently hid a real event.
+    ids = {predictor.new_event_id("SCALE_OUT") for _ in range(10_000)}
+    assert len(ids) == 10_000
 
 
 def test_fit_forecast_returns_none_below_min_samples():

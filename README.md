@@ -125,7 +125,7 @@ InfluxDB `autoscaling_events` / measurement `scaling_event` (tags:
 
 ```json
 {
-  "event_id": "evt_7721_scale_out",
+  "event_id": "evt_3f9a1c2b7d4e_scale_out",
   "trigger_timestamp": "2026-07-03T17:00:05.000Z",
   "target_service": "order-api",
   "predicted_breach_time": "2026-07-03T17:15:00.000Z",
@@ -138,6 +138,10 @@ InfluxDB `autoscaling_events` / measurement `scaling_event` (tags:
 
 (`replica_shift.before/after` are stored as the integer fields
 `replicas_before` / `replicas_after`, since Influx fields are scalar.)
+
+`event_id` is `evt_<12 hex chars of a UUID4>_<scaling_action>`. It ties an
+event's `PENDING_*` record to its `EXECUTED_SUCCESSFULLY` record, so it has to
+be unique.
 
 ## Failure-mode engineering
 

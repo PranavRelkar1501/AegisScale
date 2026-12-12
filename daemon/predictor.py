@@ -15,10 +15,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import random
 import signal
 import sys
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -289,6 +289,17 @@ def confidence_gate(alpha: float) -> float:
     return float(np.clip(0.95 - 0.5 * alpha, 0.50, 0.95))
 
 
+def new_event_id(action: str) -> str:
+    """Unique, human-readable scaling-event id, e.g. ``evt_3f9a1c2b7d4e_scale_out``.
+
+    The id is the join key between an event's PENDING and EXECUTED records,
+    and the dashboard dedupes on it. 48 random bits (12 hex chars) of a
+    UUID4 make a collision vanishingly unlikely: a 50% chance takes ~16
+    million events. The old 4-digit random id reached that after ~118.
+    """
+    return f"evt_{uuid.uuid4().hex[:12]}_{action.lower()}"
+
+
 # --------------------------------------------------------------------------
 # Daemon
 # --------------------------------------------------------------------------
@@ -453,7 +464,6 @@ class PredictorDaemon:
 
     async def _emit_scaling_event(self, service: str, breach: Forecast) -> None:
         now = datetime.now(timezone.utc)
-        event_id = f"evt_{random.randint(1000, 9999)}_scale_out"
         eta_s = breach.breach_eta_s(
             {
                 "cpu": CPU_BREACH_THRESHOLD,
@@ -489,6 +499,7 @@ class PredictorDaemon:
             status = "PENDING_MOCK_SCALE_OUT"
             before, after = await self.registry.scale_out(service)
 
+        event_id = new_event_id(action)
         await self._write_event(
             event_id=event_id,
             trigger_ts=now,
