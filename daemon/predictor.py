@@ -376,6 +376,9 @@ class PredictorDaemon:
         except Exception:  # noqa: BLE001
             logger.exception("Failed reading operator controls; keeping previous values")
             return
+        # last() yields one record per field. Fields written separately have
+        # different timestamps, so they land on separate pivoted rows; each
+        # row sets only the field(s) it carries.
         for table in tables:
             for record in table.records:
                 alpha = record.values.get("alpha")
@@ -384,7 +387,9 @@ class PredictorDaemon:
                     self.controls.alpha = float(np.clip(float(alpha), 0.01, 1.0))
                 if auto is not None:
                     self.controls.auto_scaling = bool(auto)
-                self.controls.updated_at = record.get_time()
+                record_time = record.get_time()
+                if record_time is not None and record_time > self.controls.updated_at:
+                    self.controls.updated_at = record_time
 
     # ------------------------------------------------------------- inference
     async def prediction_loop(self) -> None:

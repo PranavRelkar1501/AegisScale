@@ -482,6 +482,25 @@ def test_get_controls_falls_back_per_field_when_one_is_missing(client, monkeypat
     assert body["auto_scaling"] == api_main.DEFAULT_AUTO_SCALING
 
 
+def test_get_controls_merges_fields_written_at_different_times(client, monkeypatch):
+    # Fields written separately come back as one pivoted row per field.
+    older = datetime(2026, 7, 19, 12, 0, 0, tzinfo=timezone.utc)
+    newer = datetime(2026, 7, 19, 12, 30, 0, tzinfo=timezone.utc)
+
+    async def fake_query_records(influx, flux):
+        return [
+            {"time": older, "alpha": None, "auto_scaling": False},
+            {"time": newer, "alpha": 0.7, "auto_scaling": None},
+        ]
+
+    monkeypatch.setattr(api_main, "query_records", fake_query_records)
+
+    body = client.get("/api/v1/controls").json()
+    assert body["alpha"] == 0.7
+    assert body["auto_scaling"] is False
+    assert body["updated_at"].startswith("2026-07-19T12:30")
+
+
 def test_get_controls_returns_defaults_when_none_written(client, monkeypatch):
     async def fake_query_records(influx, flux):
         return []

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -174,3 +175,43 @@ def test_manual_mode_logs_without_scaling_or_confirming(monkeypatch):
     influx, replicas = asyncio.run(scenario())
     assert influx.statuses() == ["PENDING_MANUAL_APPROVAL"]
     assert replicas["order-api"] == predictor.MIN_REPLICAS
+
+
+# --------------------------------------------------------------------------
+# Operator controls
+# --------------------------------------------------------------------------
+class _Record:
+    def __init__(self, time_: datetime, **values: Any) -> None:
+        self._time, self.values = time_, values
+
+    def get_time(self) -> datetime:
+        return self._time
+
+
+class _Table:
+    def __init__(self, *records: _Record) -> None:
+        self.records = list(records)
+
+
+def test_refresh_controls_merges_fields_written_at_different_times():
+    newer = datetime(2026, 12, 1, 11, tzinfo=timezone.utc)
+    older = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
+
+    class _Influx(_FakeInflux):
+        def query(self, flux: str) -> list[Any]:
+            # Newest row first: updated_at must still end up as the max.
+            return [_Table(
+                _Record(newer, alpha=0.6, auto_scaling=None),
+                _Record(older, alpha=None, auto_scaling=False),
+            )]
+
+    async def scenario() -> predictor.OperatorControls:
+        daemon = predictor.PredictorDaemon(_SilentConsumer(), _Influx())  # type: ignore[arg-type]
+        daemon.controls.updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        await daemon.refresh_controls()
+        return daemon.controls
+
+    controls = asyncio.run(scenario())
+    assert controls.alpha == pytest.approx(0.6)
+    assert controls.auto_scaling is False
+    assert controls.updated_at == newer

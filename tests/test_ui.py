@@ -21,9 +21,13 @@ UI_SCRIPT = str(REPO_ROOT / "app" / "ui.py")
 
 
 class _FakeInflux:
-    """Answers operator_controls queries from ``stored``; everything else is empty."""
+    """Answers operator_controls queries from ``stored``; everything else is empty.
 
-    def __init__(self, stored: dict[str, Any] | None) -> None:
+    ``stored`` is one row (dict) or several pivoted rows (list of dicts, each
+    with its own ``_time``), mirroring what last() |> pivot() returns.
+    """
+
+    def __init__(self, stored: dict[str, Any] | list[dict[str, Any]] | None) -> None:
         self.stored = stored
         self.writes: list[Any] = []
 
@@ -39,6 +43,8 @@ class _FakeInflux:
 
     def query_data_frame(self, flux: str) -> pd.DataFrame:
         if "operator_controls" in flux and self.stored is not None:
+            if isinstance(self.stored, list):
+                return pd.DataFrame(self.stored)
             return pd.DataFrame(
                 [{"_time": datetime(2026, 12, 1, tzinfo=timezone.utc), **self.stored}]
             )
@@ -86,7 +92,7 @@ def test_widgets_fall_back_to_defaults_when_nothing_stored():
     assert fake.writes == []
 
 
-def test_moving_a_knob_writes_controls_once():
+def test_moving_the_slider_writes_only_alpha_once():
     fake = _FakeInflux(stored={"alpha": 0.65, "auto_scaling": False})
     with patch("influxdb_client.InfluxDBClient", fake):
         at = AppTest.from_file(UI_SCRIPT, default_timeout=30).run()
@@ -96,4 +102,33 @@ def test_moving_a_knob_writes_controls_once():
     assert len(fake.writes) == 1
     line = fake.writes[0].to_line_protocol()
     assert "alpha=0.9" in line
-    assert "auto_scaling=false" in line
+    # Regression: writing both fields let a stale tab revert auto_scaling
+    # after someone else changed it.
+    assert "auto_scaling" not in line
+
+
+def test_flipping_the_toggle_writes_only_auto_scaling():
+    fake = _FakeInflux(stored={"alpha": 0.65, "auto_scaling": False})
+    with patch("influxdb_client.InfluxDBClient", fake):
+        at = AppTest.from_file(UI_SCRIPT, default_timeout=30).run()
+        at.toggle(key="auto_scaling").set_value(True).run()
+    assert not at.exception
+    assert len(fake.writes) == 1
+    line = fake.writes[0].to_line_protocol()
+    assert "auto_scaling=true" in line
+    assert "alpha" not in line
+
+
+def test_widgets_merge_fields_written_at_different_times():
+    # After per-field writes, last() |> pivot() returns one row per field.
+    fake = _FakeInflux(
+        stored=[
+            {"_time": datetime(2026, 12, 1, 10, tzinfo=timezone.utc),
+             "alpha": None, "auto_scaling": False},
+            {"_time": datetime(2026, 12, 1, 11, tzinfo=timezone.utc),
+             "alpha": 0.55, "auto_scaling": None},
+        ]
+    )
+    at = _run(fake)
+    assert at.slider(key="alpha").value == pytest.approx(0.55)
+    assert at.toggle(key="auto_scaling").value is False
