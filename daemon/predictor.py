@@ -22,7 +22,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Final, cast
+from typing import Any, Coroutine, Final, cast
 
 import numpy as np
 from aiokafka import AIOKafkaConsumer
@@ -66,6 +66,7 @@ MAX_REPLICAS: Final[int] = 10
 SCALE_OUT_STEP: Final[int] = 3
 ALERT_COOLDOWN_S: Final[float] = 90.0
 SCALE_IN_IDLE_S: Final[float] = 180.0
+MOCK_ACTUATION_DELAY_S: Final[float] = 2.0     # PENDING -> EXECUTED latency
 
 RETRY_DELAYS_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0, 8.0)
 MAX_ATTEMPTS: Final[int] = 5
@@ -321,6 +322,7 @@ class PredictorDaemon:
         self.controls = OperatorControls()
         self._last_alert_at: dict[str, float] = {svc: 0.0 for svc in SERVICES}
         self._stop = asyncio.Event()
+        self._background: set[asyncio.Task[None]] = set()
 
     # ---------------------------------------------------------------- ingest
     async def ingest_loop(self) -> None:
@@ -517,19 +519,65 @@ class PredictorDaemon:
         )
 
         if status == "PENDING_MOCK_SCALE_OUT":
-            # Mock actuation latency, then confirm execution.
-            await asyncio.sleep(2.0)
-            await self._write_event(
-                event_id=event_id,
-                trigger_ts=datetime.now(timezone.utc),
-                service=service,
-                breach_time=breach_time,
-                metric_context=metric_context,
-                action=action,
-                before=before,
-                after=after,
-                status="EXECUTED_SUCCESSFULLY",
+            # Confirm in the background: awaiting the mock actuation delay
+            # here would stall the prediction loop, i.e. forecasting for
+            # *every* service, for the whole delay.
+            self._spawn_background(
+                self._confirm_execution(
+                    event_id=event_id,
+                    service=service,
+                    breach_time=breach_time,
+                    metric_context=metric_context,
+                    action=action,
+                    before=before,
+                    after=after,
+                ),
+                name=f"confirm-{event_id}",
             )
+
+    async def _confirm_execution(
+        self,
+        *,
+        event_id: str,
+        service: str,
+        breach_time: datetime,
+        metric_context: str,
+        action: str,
+        before: int,
+        after: int,
+    ) -> None:
+        """Mock actuation latency, then record the scale-out as executed."""
+        await asyncio.sleep(MOCK_ACTUATION_DELAY_S)
+        await self._write_event(
+            event_id=event_id,
+            trigger_ts=datetime.now(timezone.utc),
+            service=service,
+            breach_time=breach_time,
+            metric_context=metric_context,
+            action=action,
+            before=before,
+            after=after,
+            status="EXECUTED_SUCCESSFULLY",
+        )
+
+    def _spawn_background(self, coro: Coroutine[Any, Any, None], *, name: str) -> None:
+        # The event loop keeps only a weak reference to tasks, so an
+        # unreferenced task can be garbage-collected mid-flight. Hold a
+        # strong reference until it finishes.
+        task = asyncio.create_task(coro, name=name)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _drain_background(self) -> None:
+        """Let in-flight confirmations finish so EXECUTED records aren't lost."""
+        if not self._background:
+            return
+        _, pending = await asyncio.wait(
+            set(self._background), timeout=MOCK_ACTUATION_DELAY_S + 5.0
+        )
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
     async def _write_event(
         self,
@@ -582,19 +630,36 @@ class PredictorDaemon:
         self._stop.set()
 
     async def run(self) -> None:
+        """Run until a stop is requested or either loop fails.
+
+        Waiting on the stop event itself, rather than on both loops to end,
+        matters: ingest_loop sits inside ``async for message in consumer``
+        and only sees the stop flag when the *next* message arrives. With
+        the streamer down that never happens, and shutdown hung until
+        Docker's SIGKILL.
+        """
         tasks = [
             asyncio.create_task(self.ingest_loop(), name="ingest"),
             asyncio.create_task(self.prediction_loop(), name="predict"),
         ]
+        stop_waiter = asyncio.create_task(self._stop.wait(), name="stop")
         try:
-            await asyncio.gather(*tasks)
+            done, _ = await asyncio.wait(
+                {*tasks, stop_waiter}, return_when=asyncio.FIRST_COMPLETED
+            )
+            # A loop that crashed is re-raised so the process exits non-zero
+            # and `restart: unless-stopped` brings the daemon back.
+            for task in done:
+                if task is not stop_waiter and not task.cancelled() and task.exception():
+                    raise cast(BaseException, task.exception())
         finally:
-            for task in tasks:
+            for task in (*tasks, stop_waiter):
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks, stop_waiter, return_exceptions=True)
+            await self._drain_background()
             await self.consumer.stop()
             self.influx.close()
-            logger.info("Predictor daemon stopped cleanly")
+            logger.info("Predictor daemon stopped")
 
 
 async def main() -> None:
