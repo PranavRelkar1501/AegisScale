@@ -65,6 +65,29 @@ you will already see live telemetry and forecast vectors.
 All services restart `unless-stopped`; Redpanda and InfluxDB persist state in
 named Docker volumes; all containers share one isolated bridge network.
 
+## REST API
+
+A FastAPI service on http://localhost:8000 exposes the same data the
+dashboard reads. Interactive OpenAPI docs are at http://localhost:8000/docs.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/health` | InfluxDB reachability: `200` healthy, `503` degraded. No key needed, so probes can call it. |
+| `GET /api/v1/telemetry` | Raw metrics (`service`, `window_minutes`) |
+| `GET /api/v1/forecasts` | Latest T+15m forecast per service |
+| `GET /api/v1/replicas` | Latest replica count per service |
+| `GET /api/v1/events` | Scaling events (`service`, `status`, `window_minutes`, `limit`, `offset`) |
+| `GET`/`PUT /api/v1/controls` | Read or set the operator knobs (alpha, automated scaling) |
+
+Every endpoint except `/health` requires an `X-API-Key` header:
+
+```bash
+curl -H "X-API-Key: local-dev-api-key" http://localhost:8000/api/v1/replicas
+```
+
+`API_KEY` has no built-in default: the service refuses to start without
+one, so a missing variable can't silently fall back to a well-known key.
+
 ## Simulated anomaly schedule
 
 | Anomaly | Target | Cadence | Profile |
