@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Final
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Security
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import APIKeyHeader
 from influxdb_client import InfluxDBClient, Point, WritePrecision
@@ -42,7 +42,9 @@ INFLUX_ORG: Final[str] = os.getenv("INFLUX_ORG", "autoscaler-org")
 RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
 EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
 
-API_KEY: Final[str] = os.getenv("API_KEY", "local-dev-api-key")
+# No default on purpose: a missing API_KEY must not silently fall back to a
+# well-known value (fail closed). The app refuses to start without one.
+API_KEY: Final[str] = os.getenv("API_KEY", "")
 API_KEY_HEADER: Final[str] = "X-API-Key"
 
 SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-api")
@@ -125,6 +127,8 @@ async def connect_influx() -> InfluxDBClient:
 # --------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not API_KEY:
+        raise RuntimeError("API_KEY is not set; refusing to start with auth disabled")
     app.state.influx = await connect_influx()
     yield
     app.state.influx.close()
@@ -160,7 +164,15 @@ _api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
 
 
 async def require_api_key(key: str | None = Security(_api_key_header)) -> None:
-    if key is None or not secrets.compare_digest(key, API_KEY):
+    if not API_KEY:
+        # Defence in depth: lifespan already refuses to start without a key.
+        raise HTTPException(status_code=503, detail="API key auth is not configured")
+    # Compare bytes: compare_digest raises TypeError on non-ASCII str, which
+    # turned a malformed header into a 500 instead of a 401. It still runs in
+    # constant time, so response timing doesn't leak how much of a guess matched.
+    if key is None or not secrets.compare_digest(
+        key.encode("utf-8", "surrogateescape"), API_KEY.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
@@ -213,11 +225,17 @@ async def write_operator_controls(
 # Health
 # --------------------------------------------------------------------------
 @app.get("/api/v1/health")
-async def health(influx: InfluxDBClient = Depends(get_influx)) -> dict[str, Any]:
+async def health(
+    response: Response, influx: InfluxDBClient = Depends(get_influx)
+) -> dict[str, Any]:
     try:
         ok = await asyncio.to_thread(influx.ping)
     except Exception:  # noqa: BLE001
         ok = False
+    # Probes and load balancers read the status code, not the body: a
+    # degraded instance has to say so with 503 to be taken out of rotation.
+    if not ok:
+        response.status_code = 503
     return {
         "status": "healthy" if ok else "degraded",
         "services": {"influxdb": "up" if ok else "down"},
@@ -364,11 +382,15 @@ async def get_controls(influx: InfluxDBClient = Depends(get_influx)) -> dict[str
             "auto_scaling": DEFAULT_AUTO_SCALING,
             "updated_at": datetime.now(timezone.utc),
         }
+    # A record can lack a field (e.g. only one of them inside the 24h
+    # window); fall back per field instead of a KeyError -> 500.
     latest = records[-1]
+    alpha = latest.get("alpha")
+    auto_scaling = latest.get("auto_scaling")
     return {
-        "alpha": latest["alpha"],
-        "auto_scaling": latest["auto_scaling"],
-        "updated_at": latest["time"],
+        "alpha": DEFAULT_ALPHA if alpha is None else alpha,
+        "auto_scaling": DEFAULT_AUTO_SCALING if auto_scaling is None else auto_scaling,
+        "updated_at": latest.get("time", datetime.now(timezone.utc)),
     }
 
 

@@ -126,9 +126,17 @@ services:
       INFLUX_ORG: autoscaler-org
       RAW_BUCKET: telemetry_raw
       EVENTS_BUCKET: autoscaling_events
-      API_KEY: local-dev-api-key
+      API_KEY: local-dev-api-key   # required: the API refuses to start without it
     depends_on:
       influxdb:
         condition: service_healthy
     networks:
       - autoscaler-net
+    healthcheck:
+      # urlopen raises on the 503 /health returns when InfluxDB is down.
+      # (python:3.11-slim has no curl.)
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

@@ -9,6 +9,7 @@ avoid colliding with the ``main`` module Python itself uses for scripts.
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -32,4 +33,6 @@ predictor = _load("predictor", REPO_ROOT / "daemon" / "predictor.py")
 # same flat-script layout uvicorn runs in-container, cwd=/srv). Put api/ on
 # sys.path so that import resolves here too.
 sys.path.insert(0, str(REPO_ROOT / "api"))
+# api/main.py has no API_KEY default (it fails closed), so provide one.
+os.environ.setdefault("API_KEY", "test-api-key")
 api_main = _load("api_main", REPO_ROOT / "api" / "main.py")
