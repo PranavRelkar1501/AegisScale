@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from common.logs import configure_logging
-from common.settings import ApiSettings, DaemonSettings, StreamerSettings
+from common.settings import ApiSettings, DaemonSettings, DashboardSettings, StreamerSettings
 
 
 @pytest.fixture
@@ -59,6 +59,22 @@ def test_streamer_needs_no_secrets(clean_env):
     settings = StreamerSettings()
     assert not hasattr(settings, "influx_token")
     assert not hasattr(settings, "api_key")
+
+
+def test_dashboard_is_an_api_client_without_database_credentials(clean_env):
+    # Least privilege (ADR-0011): even with INFLUX_TOKEN in its environment,
+    # the dashboard's settings have nowhere to put it.
+    clean_env.setenv("INFLUX_TOKEN", "tok")
+    clean_env.setenv("API_KEY", "key")
+    settings = DashboardSettings()
+    assert not any(name.startswith("influx") for name in DashboardSettings.model_fields)
+    assert settings.api_url == "http://api:8000"
+    assert settings.api_key.get_secret_value() == "key"
+
+
+def test_dashboard_requires_an_api_key(clean_env):
+    with pytest.raises(ValidationError, match="api_key"):
+        DashboardSettings()
 
 
 def test_adopted_framework_loggers_emit_json(capsys):

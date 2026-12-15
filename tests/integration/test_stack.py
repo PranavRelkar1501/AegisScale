@@ -10,8 +10,10 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+import pandas as pd
 import pytest
 
+from api_client import ApiClient
 from common.constants import (
     SERVICES,
     STATUS_ANOMALY_LOGGED,
@@ -112,6 +114,24 @@ def test_operator_controls_round_trip(api):
         )
 
 
+def test_patching_one_knob_leaves_the_other_alone(api):
+    # The dashboard's write path: a PATCH for alpha must not touch
+    # auto_scaling, even right after someone else changed it.
+    original = api.get("/api/v1/controls").json()
+    try:
+        api.put("/api/v1/controls", json={"alpha": 0.30, "auto_scaling": False})
+        patched = api.patch("/api/v1/controls", json={"alpha": 0.61})
+        assert patched.status_code == 200
+        assert (patched.json()["alpha"], patched.json()["auto_scaling"]) == (0.61, False)
+        read_back = api.get("/api/v1/controls").json()
+        assert (read_back["alpha"], read_back["auto_scaling"]) == (0.61, False)
+    finally:
+        api.put(
+            "/api/v1/controls",
+            json={"alpha": original["alpha"], "auto_scaling": original["auto_scaling"]},
+        )
+
+
 # --------------------------------------------------------------------------
 # Operational surfaces
 # --------------------------------------------------------------------------
@@ -129,6 +149,27 @@ def test_dashboard_is_serving():
     response = httpx.get(f"{DASHBOARD_URL}/_stcore/health", timeout=10)
     assert response.status_code == 200
     assert response.text == "ok"
+
+
+def test_dashboard_client_reads_the_live_api(api_key):
+    # The dashboard's own client, against real InfluxDB data via the API:
+    # catches shape drift (timestamps, nullable fields) a fake can't.
+    client = ApiClient(API_URL, api_key, timeout_s=10)
+
+    def telemetry() -> list[pd.DataFrame] | None:
+        # Wrapped in a list: eventually() tests truthiness, which a
+        # DataFrame refuses to have.
+        frame = client.telemetry(window_minutes=2)
+        ok = frame is not None and set(frame["service_name"]) == set(SERVICES)
+        return [frame] if ok else None
+
+    (frame,) = eventually(telemetry, timeout=90, what="telemetry for every service via the client")
+    assert str(frame["time"].dt.tz) == "UTC"
+    for read in (client.forecasts, client.replicas):
+        assert read() is not None
+    events = client.events(window_minutes=30, limit=100)
+    assert events is not None
+    assert client.controls() is not None
 
 
 def test_prometheus_scrapes_every_service(prometheus):

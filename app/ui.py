@@ -1,6 +1,7 @@
 """Full-stack interactive monitoring dashboard.
 
-Streamlit + Plotly front-end over InfluxDB:
+Streamlit + Plotly front-end over the AegisScale REST API (api_client.py);
+it holds an API key and no database credentials:
   * View 1 — real-time analytical panel: trailing 5 minutes of metrics per
     service with a dashed 15-minute AI forecast vector.
   * View 2 — cluster topology matrix: live replica cards that flash yellow
@@ -15,15 +16,13 @@ data refreshes stream in the background without full-page reruns.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
 from typing import Final
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from influxdb_client import InfluxDBClient, Point, WritePrecision
-from influxdb_client.client.write_api import SYNCHRONOUS
 
+from api_client import ApiClient
 from common.constants import (
     ALPHA_MAX,
     ALPHA_MIN,
@@ -42,8 +41,6 @@ from common.settings import DashboardSettings
 # Configuration
 # --------------------------------------------------------------------------
 settings = DashboardSettings()
-RAW_BUCKET: Final[str] = settings.raw_bucket
-EVENTS_BUCKET: Final[str] = settings.events_bucket
 
 # Validated dark-surface categorical palette (fixed slot order, never cycled)
 # plus the reserved status yellow for scale-out flashes.
@@ -63,6 +60,10 @@ METRIC_FIELDS: Final[dict[str, tuple[str, str, str]]] = {
 
 FLASH_WINDOW_S: Final[float] = 20.0
 FORECAST_HORIZON_MIN: Final[int] = 15
+# Enough newest records to fill the root-cause feed after de-duplicating
+# (an event has up to two records: PENDING, then EXECUTED).
+FEED_EVENTS: Final[int] = 12
+FEED_RECORDS: Final[int] = 100
 
 logger = logging.getLogger("dashboard")
 # Streamlit re-executes this whole script on every interaction; without the
@@ -74,124 +75,19 @@ if not logger.handlers:
 
 
 # --------------------------------------------------------------------------
-# Influx access layer
+# API access
 # --------------------------------------------------------------------------
 @st.cache_resource(show_spinner=False)
-def influx_client() -> InfluxDBClient:
-    return InfluxDBClient(
-        url=settings.influx_url,
-        token=settings.influx_token.get_secret_value(),
-        org=settings.influx_org,
-        timeout=10_000,
+def api() -> ApiClient:
+    return ApiClient(
+        settings.api_url,
+        settings.api_key.get_secret_value(),
+        timeout_s=settings.api_timeout_s,
     )
 
 
-def query_frame(flux: str) -> pd.DataFrame:
-    """Run a Flux query and normalize the result into one DataFrame."""
-    try:
-        result = influx_client().query_api().query_data_frame(flux)
-    except Exception:
-        logger.exception("Flux query failed")
-        return pd.DataFrame()
-    if isinstance(result, list):
-        result = pd.concat(result, ignore_index=True) if result else pd.DataFrame()
-    return result
-
-
-def telemetry_last_5m() -> pd.DataFrame:
-    return query_frame(f'''
-        from(bucket: "{RAW_BUCKET}")
-          |> range(start: -5m)
-          |> filter(fn: (r) => r._measurement == "telemetry")
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-          |> keep(columns: ["_time", "service_name", "cpu_percentage",
-                            "ram_percentage", "requests_per_second"])
-    ''')
-
-
-def latest_forecasts() -> pd.DataFrame:
-    df = query_frame(f'''
-        from(bucket: "{RAW_BUCKET}")
-          |> range(start: -2m)
-          |> filter(fn: (r) => r._measurement == "forecast")
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-    ''')
-    if df.empty:
-        return df
-    return df.sort_values("_time").groupby("service_name", as_index=False).last()
-
-
-def replica_state() -> pd.DataFrame:
-    df = query_frame(f'''
-        from(bucket: "{EVENTS_BUCKET}")
-          |> range(start: -15m)
-          |> filter(fn: (r) => r._measurement == "replica_state")
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-    ''')
-    if df.empty:
-        return df
-    return df.sort_values("_time").groupby("service_name", as_index=False).last()
-
-
-def scaling_events(window: str = "-2h") -> pd.DataFrame:
-    df = query_frame(f'''
-        from(bucket: "{EVENTS_BUCKET}")
-          |> range(start: {window})
-          |> filter(fn: (r) => r._measurement == "scaling_event")
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-    ''')
-    if df.empty:
-        return df
-    return df.sort_values("_time", ascending=False)
-
-
-def read_operator_controls() -> tuple[float, bool]:
-    """Latest operator controls, from whoever wrote them (this UI or the API).
-
-    Same query and 24h lookback the daemon uses, so the sidebar shows what
-    the daemon is actually acting on. Falls back to the daemon's defaults.
-    """
-    df = query_frame(f'''
-        from(bucket: "{EVENTS_BUCKET}")
-          |> range(start: -24h)
-          |> filter(fn: (r) => r._measurement == "operator_controls")
-          |> last()
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-    ''')
-    alpha, auto_scaling = DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
-    if df.empty:
-        return alpha, auto_scaling
-    # Fields are written independently, so last() can return them at
-    # different timestamps, i.e. on different pivoted rows. Take each
-    # field's latest non-null value rather than just the newest row.
-    df = df.sort_values("_time")
-    if "alpha" in df.columns and not (values := df["alpha"].dropna()).empty:
-        alpha = min(ALPHA_MAX, max(ALPHA_MIN, float(values.iloc[-1])))
-    if "auto_scaling" in df.columns and not (values := df["auto_scaling"].dropna()).empty:
-        auto_scaling = bool(values.iloc[-1])
-    return alpha, auto_scaling
-
-
-def write_operator_controls(
-    *, alpha: float | None = None, auto_scaling: bool | None = None
-) -> None:
-    """Write only the knob(s) given.
-
-    Writing both on every change let a stale tab revert a value that was
-    changed elsewhere (e.g. moving alpha also re-wrote an old auto_scaling).
-    """
-    point = Point("operator_controls").time(datetime.now(UTC), WritePrecision.MS)
-    if alpha is not None:
-        point = point.field("alpha", float(alpha))
-    if auto_scaling is not None:
-        point = point.field("auto_scaling", bool(auto_scaling))
-    try:
-        influx_client().write_api(write_options=SYNCHRONOUS).write(
-            bucket=EVENTS_BUCKET, record=point
-        )
-        logger.info("Operator controls updated: alpha=%s auto_scaling=%s", alpha, auto_scaling)
-    except Exception:
-        logger.exception("Failed writing operator controls")
+def api_unavailable() -> None:
+    st.warning(f"Can't reach the AegisScale API at {settings.api_url}; retrying…", icon="⚠️")
 
 
 # --------------------------------------------------------------------------
@@ -265,27 +161,44 @@ st.markdown(
 
 st.title("📡 Predictive System Autoscaler")
 st.caption(
-    "Live telemetry via Redpanda → AI forecasting daemon → InfluxDB → this console. "
+    "Live telemetry via Redpanda → AI forecasting daemon → InfluxDB → REST API → this console. "
     f"Forecast horizon: T+{FORECAST_HORIZON_MIN} minutes."
 )
 
 
+def _save_controls(*, alpha: float | None = None, auto_scaling: bool | None = None) -> None:
+    """Persist only the knob that moved (PATCH), and say so if that failed."""
+    if api().update_controls(alpha=alpha, auto_scaling=auto_scaling) is None:
+        st.toast("Couldn't reach the API: the change was not saved.", icon="⚠️")
+        st.session_state.pop("controls_seeded", None)  # re-sync once it's back
+    else:
+        logger.info("Operator controls updated: alpha=%s auto_scaling=%s", alpha, auto_scaling)
+
+
 def _on_alpha_change() -> None:
     """Persist alpha, only ever in response to an operator moving the slider."""
-    write_operator_controls(alpha=st.session_state["alpha"])
+    _save_controls(alpha=st.session_state["alpha"])
 
 
 def _on_auto_scaling_change() -> None:
     """Persist the scaling mode, only ever in response to an operator flipping it."""
-    write_operator_controls(auto_scaling=st.session_state["auto_scaling"])
+    _save_controls(auto_scaling=st.session_state["auto_scaling"])
 
 
 # Seed the widgets from the stored controls once per browser session.
-# Writing on page load instead would reset any value set through
-# PUT /api/v1/controls (or by another open dashboard) back to the widget
-# defaults every time someone opened the page.
-if "alpha" not in st.session_state:
-    st.session_state["alpha"], st.session_state["auto_scaling"] = read_operator_controls()
+# Writing on page load instead would reset any value set through the API
+# (or by another open dashboard) back to the widget defaults every time
+# someone opened the page. If the API is unreachable, show the defaults
+# for now and seed on a later rerun, rather than keeping them for good.
+if "controls_seeded" not in st.session_state:
+    stored = api().controls()
+    if stored is not None:
+        st.session_state["alpha"] = min(ALPHA_MAX, max(ALPHA_MIN, stored[0]))
+        st.session_state["auto_scaling"] = stored[1]
+        st.session_state["controls_seeded"] = True
+    else:
+        st.session_state.setdefault("alpha", DEFAULT_ALPHA)
+        st.session_state.setdefault("auto_scaling", DEFAULT_AUTO_SCALING)
 
 with st.sidebar:
     st.header("⚙️ System Knobs")
@@ -308,6 +221,8 @@ with st.sidebar:
     )
     mode_label = "🤖 Automated AI Scaling" if auto_scaling else "🧑‍🔧 Manual Intervention Override"
     st.info(f"Active mode: **{mode_label}**")
+    if "controls_seeded" not in st.session_state:
+        st.caption("⚠️ Showing default knobs: the API could not be reached to load the stored ones.")
 
 
 # --------------------------------------------------------------------------
@@ -321,22 +236,25 @@ def realtime_panel() -> None:
     )
     field, forecast_field, y_title = METRIC_FIELDS[metric_label]
 
-    telemetry = telemetry_last_5m()
-    forecasts = latest_forecasts()
+    telemetry = api().telemetry(window_minutes=5)
+    forecasts = api().forecasts()
 
+    if telemetry is None:
+        api_unavailable()
+        return
     if telemetry.empty:
         st.info("Waiting for telemetry to arrive…")
         return
 
     fig = go.Figure()
     for service in SERVICES:
-        history = telemetry[telemetry["service_name"] == service].sort_values("_time")
+        history = telemetry[telemetry["service_name"] == service].sort_values("time")
         if history.empty or field not in history:
             continue
         color = SERIES_COLORS[service]
         fig.add_trace(
             go.Scatter(
-                x=history["_time"],
+                x=history["time"],
                 y=history[field],
                 mode="lines",
                 name=service,
@@ -345,10 +263,10 @@ def realtime_panel() -> None:
             )
         )
         # Dashed predictive vector: last observed point → T+15m forecast.
-        if not forecasts.empty and forecast_field in forecasts.columns:
+        if forecasts is not None and forecast_field in forecasts.columns:
             row = forecasts[forecasts["service_name"] == service]
             if not row.empty and pd.notna(row.iloc[0].get(forecast_field)):
-                last_t = history["_time"].iloc[-1]
+                last_t = history["time"].iloc[-1]
                 last_v = float(history[field].iloc[-1])
                 horizon_t = last_t + pd.Timedelta(minutes=FORECAST_HORIZON_MIN)
                 fig.add_trace(
@@ -385,22 +303,21 @@ def realtime_panel() -> None:
 @st.fragment(run_every=3.0)
 def topology_panel() -> None:
     st.subheader("View 2 · Cluster Topology Matrix")
-    replicas = replica_state()
-    recent_events = scaling_events(window="-1m")
+    replicas = api().replicas()
+    pending = api().events(window_minutes=1, status=STATUS_PENDING_SCALE_OUT)
+    if replicas is None:
+        api_unavailable()
 
     flashing: set[str] = set()
-    if not recent_events.empty and "system_status" in recent_events.columns:
+    if pending is not None and not pending.empty:
         now = pd.Timestamp.now(tz="UTC")
-        pending = recent_events[
-            (recent_events["system_status"] == STATUS_PENDING_SCALE_OUT)
-            & ((now - recent_events["_time"]).dt.total_seconds() < FLASH_WINDOW_S)
-        ]
-        flashing = set(pending["target_service"].astype(str))
+        recent = pending[(now - pending["time"]).dt.total_seconds() < FLASH_WINDOW_S]
+        flashing = set(recent["target_service"].astype(str))
 
     columns = st.columns(len(SERVICES))
     for column, service in zip(columns, SERVICES, strict=True):
         count = 2
-        if not replicas.empty:
+        if replicas is not None and not replicas.empty:
             row = replicas[replicas["service_name"] == service]
             if not row.empty and pd.notna(row.iloc[0].get("active_replica_count")):
                 count = int(row.iloc[0]["active_replica_count"])
@@ -427,19 +344,22 @@ def topology_panel() -> None:
 @st.fragment(run_every=5.0)
 def rootcause_panel() -> None:
     st.subheader("View 3 · Root-Cause Summary Panel")
-    events = scaling_events(window="-2h")
+    events = api().events(window_minutes=120, limit=FEED_RECORDS)
+    if events is None:
+        api_unavailable()
+        return
     if events.empty:
         st.info(
             "No anomalies recorded yet — the first scaling events usually appear within a minute of the streamer starting."
         )
         return
 
-    # Show the terminal record per event id (EXECUTED supersedes PENDING).
-    if "event_id" in events.columns:
-        events = events.drop_duplicates(subset=["event_id"], keep="first")
+    # Records arrive newest first, so keeping the first per event id shows
+    # its terminal state (EXECUTED supersedes PENDING).
+    events = events.drop_duplicates(subset=["event_id"], keep="first")
 
-    for _, row in events.head(12).iterrows():
-        ts = pd.Timestamp(row["_time"]).strftime("%H:%M:%S UTC")
+    for _, row in events.head(FEED_EVENTS).iterrows():
+        ts = pd.Timestamp(row["time"]).strftime("%H:%M:%S UTC")
         status = str(row.get("system_status", "UNKNOWN"))
         badge = STATUS_BADGES.get(status, status)
         with st.container(border=True):

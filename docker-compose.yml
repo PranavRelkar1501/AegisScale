@@ -150,13 +150,12 @@ services:
     ports:
       - "127.0.0.1:8501:8501"
     environment:
-      INFLUX_URL: http://influxdb:8086
-      INFLUX_TOKEN: ${INFLUX_TOKEN:?set INFLUX_TOKEN in .env (cp .env.example .env)}
-      INFLUX_ORG: ${INFLUX_ORG:-autoscaler-org}
-      RAW_BUCKET: telemetry_raw
-      EVENTS_BUCKET: autoscaling_events
+      # An API client (docs/adr/0011): it gets the API key, never the
+      # InfluxDB token.
+      API_URL: http://api:8000
+      API_KEY: ${API_KEY:?set API_KEY in .env (cp .env.example .env)}
     depends_on:
-      influxdb:
+      api:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]

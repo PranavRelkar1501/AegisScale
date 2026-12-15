@@ -53,7 +53,7 @@ def create_app(settings: ApiSettings, *, repository: Repository | None = None) -
         title="AegisScale API",
         description="REST API over the predictive autoscaler's telemetry, forecasts, "
         "replica state, scaling events and operator controls.",
-        version="1.1.0",
+        version="1.2.0",
         lifespan=lifespan,
     )
     app.state.repository = repository

@@ -34,9 +34,8 @@ flowchart LR
     D -. "reads operator controls" .-> IX
 
     IX --> API[REST API<br/>FastAPI]
-    IX --> UI[dashboard<br/>Streamlit]
-    UI -. "writes operator controls" .-> IX
     API -. "writes operator controls" .-> IX
+    UI[dashboard<br/>Streamlit] -- "X-API-Key<br/>reads, PATCH controls" --> API
 
     OP((operator)) --> UI
     CL((API client)) -- X-API-Key --> API
@@ -59,7 +58,7 @@ database, the model, the API and the metrics pipeline are all real.
 | **daemon** (`daemon/`) | Ingests telemetry, keeps a 60 s window per service, fits a model per metric every 5 s, decides and executes (mock) scaling, records events | in memory: windows, replica registry, cooldowns | Redpanda (consume), InfluxDB (read/write) |
 | **InfluxDB** | System of record for raw telemetry, forecasts, scaling events, replica state and operator controls | two buckets | — |
 | **API** (`api/`) | Authenticated, validated read access plus operator controls; OpenAPI docs | stateless | InfluxDB |
-| **dashboard** (`app/`) | Live operator console: telemetry with forecast vectors, topology, root-cause panel, operator knobs | stateless (session only) | InfluxDB |
+| **dashboard** (`app/`) | Live operator console: telemetry with forecast vectors, topology, root-cause panel, operator knobs | stateless (session only) | API (an ordinary client; no database credentials) |
 | **Prometheus** (optional) | Scrapes service metrics for operational monitoring | own TSDB | API, daemon, streamer |
 | **`common/`** | Code every service shares: constants, typed settings, JSON logging, retry, healthcheck | — | — |
 
@@ -78,7 +77,7 @@ sequenceDiagram
     participant K as Redpanda
     participant D as daemon
     participant DB as InfluxDB
-    participant A as API / dashboard
+    participant A as API (and dashboard via API)
 
     loop every second, per service
         S->>K: telemetry (cpu, ram, rps, replicas)
@@ -208,11 +207,11 @@ flowchart LR
 | Where | Name | Shape | Written by | Read by |
 |---|---|---|---|---|
 | Redpanda | topic `system-telemetry` | JSON, keyed by `service_name` (per-service ordering) | streamer | daemon (group `predictor-daemon`) |
-| InfluxDB `telemetry_raw` | `telemetry` | tag `service_name`; cpu, ram, rps, replicas | daemon | API, dashboard |
-| | `forecast` | tag `service_name`; `<metric>_forecast`, `<metric>_confidence`, `horizon_seconds` | daemon | API, dashboard |
-| InfluxDB `autoscaling_events` | `scaling_event` | tags `target_service`, `scaling_action`; `event_id`, status, breach time, context, replicas before/after | daemon | API, dashboard |
-| | `replica_state` | tag `service_name`; `active_replica_count` | daemon | API, dashboard |
-| | `operator_controls` | `alpha`, `auto_scaling`, each written independently | dashboard, API | daemon, API, dashboard |
+| InfluxDB `telemetry_raw` | `telemetry` | tag `service_name`; cpu, ram, rps, replicas | daemon | API |
+| | `forecast` | tag `service_name`; `<metric>_forecast`, `<metric>_confidence`, `horizon_seconds` | daemon | API |
+| InfluxDB `autoscaling_events` | `scaling_event` | tags `target_service`, `scaling_action`; `event_id`, status, breach time, context, replicas before/after | daemon | API |
+| | `replica_state` | tag `service_name`; `active_replica_count` | daemon | API |
+| | `operator_controls` | `alpha`, `auto_scaling`, each written independently | API (PUT both, PATCH one) | daemon, API |
 
 These names are a contract between services that don't share code at
 runtime. The InfluxDB record shapes are pinned by adapter tests and
@@ -229,7 +228,8 @@ Readers merge the newest value of each field.
 **Configuration and secrets** ([ADR-0006](docs/adr/0006-typed-configuration-and-secrets.md)).
 One typed settings class per service, validated at startup, so a bad value
 fails fast and names the variable. Each service receives only the settings
-it needs: the streamer never sees the InfluxDB token. Secrets have no
+it needs: only the daemon and the API hold the InfluxDB token; the
+dashboard is an API client with the API key. Secrets have no
 defaults, live only in a gitignored `.env`, and are masked in reprs and
 logs.
 
@@ -260,6 +260,7 @@ while serving them. All logs are single-line JSON.
 | InfluxDB write fails | Counted (`store_write_failures_total`), logged, skipped; forecasting continues |
 | Malformed or non-JSON message | Dropped at the Kafka boundary and counted; never reaches the core |
 | Redpanda goes down mid-run | Streamer turns unhealthy (can't publish); daemon stays healthy (still ticking, with nothing to consume); both recover on their own |
+| API goes down | Dashboard panels say they can't reach the API, the sidebar flags that it shows default knobs, and a failed save is reported; everything recovers on the next refresh once the API is back. The dashboard's own healthcheck stays green, so it isn't restarted along with the API |
 | A daemon loop crashes | Re-raised, so the container exits non-zero and restarts |
 | SIGTERM during an actuation | Stop promptly; in-flight EXECUTED confirmations are written first |
 
@@ -301,8 +302,7 @@ one, and what would replace it:
 | Mock actuation | Nothing real scales | An actuator adapter calling the Kubernetes API (`scale` subresource), or emitting a desired-replicas metric for an HPA/KEDA to act on. It is one new adapter behind the existing decision path |
 | Linear model on a 60 s window | Extrapolating one minute of trend 15 minutes ahead is aggressive, and R² is a fit measure, not a calibrated probability | Gate is tunable, cooldown and slow scale-in damp mistakes; next steps are seasonality-aware models and backtesting against recorded traffic ([ADR-0003](docs/adr/0003-linear-forecast-model.md)) |
 | Auto-commit, `latest` offset | At-most-once: messages in flight during a crash are skipped | Acceptable for a rolling window that refills in seconds; durable consumers would commit after processing |
-| Dashboard reads InfluxDB directly | Two read paths into the same data; the dashboard holds the database token | Route the dashboard through the API so there is one access-controlled read path ([ADR-0010](docs/adr/0010-dashboard-reads-influxdb-directly.md)) |
-| Single shared API key | No per-client identity, rotation or scopes | OIDC/JWT with scopes (read vs. control), or mTLS between services |
+| Single shared API key | No per-client identity, rotation or scopes; the dashboard uses the same key as any client, which can also change controls | OIDC/JWT with scopes (read vs. control), or mTLS between services |
 | JSON payloads without a registry | Producer and consumer agree by convention and tests | A schema registry (Redpanda ships one) with compatibility checks |
 
 ## 10. Decision records
@@ -318,4 +318,5 @@ one, and what would replace it:
 | [0007](docs/adr/0007-supply-chain-and-runtime-hardening.md) | Hash-locked dependencies, digest-pinned images, non-root read-only containers |
 | [0008](docs/adr/0008-observability.md) | Metrics as a port, bounded labels, progress-based liveness, request ids |
 | [0009](docs/adr/0009-testing-strategy.md) | Test pyramid aligned with the ports; integration suite on the real stack |
-| [0010](docs/adr/0010-dashboard-reads-influxdb-directly.md) | The dashboard reads InfluxDB directly (accepted for now, revisit) |
+| [0010](docs/adr/0010-dashboard-reads-influxdb-directly.md) | The dashboard reads InfluxDB directly (superseded by 0011) |
+| [0011](docs/adr/0011-dashboard-reads-through-the-api.md) | The dashboard reads and writes through the API |

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from influxdb_client import InfluxDBClient, Point, WritePrecision
@@ -22,7 +23,6 @@ from .controls import ControlsRow
 from .schemas import (
     EventStatus,
     ForecastPoint,
-    OperatorControls,
     ReplicaState,
     ScalingEvent,
     ServiceName,
@@ -54,7 +54,11 @@ class Repository(Protocol):
 
     async def controls_rows(self) -> list[ControlsRow]: ...
 
-    async def write_controls(self, controls: OperatorControls) -> None: ...
+    async def write_controls(
+        self, *, at: datetime, alpha: float | None = None, auto_scaling: bool | None = None
+    ) -> None:
+        """Write only the fields given (None means "leave as is")."""
+        ...
 
     async def close(self) -> None: ...
 
@@ -198,14 +202,16 @@ class InfluxRepository:
             for r in rows
         ]
 
-    async def write_controls(self, controls: OperatorControls) -> None:
-        """Write both fields: an API caller states both values explicitly."""
-        point = (
-            Point("operator_controls")
-            .field("alpha", controls.alpha)
-            .field("auto_scaling", controls.auto_scaling)
-            .time(controls.updated_at, WritePrecision.MS)
-        )
+    async def write_controls(
+        self, *, at: datetime, alpha: float | None = None, auto_scaling: bool | None = None
+    ) -> None:
+        if alpha is None and auto_scaling is None:
+            return  # nothing to write; a point with no fields is invalid
+        point = Point("operator_controls").time(at, WritePrecision.MS)
+        if alpha is not None:
+            point = point.field("alpha", float(alpha))
+        if auto_scaling is not None:
+            point = point.field("auto_scaling", bool(auto_scaling))
         await asyncio.to_thread(self._write_api.write, bucket=self._events, record=point)
 
     async def close(self) -> None:

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from common.constants import ALPHA_MAX, ALPHA_MIN, SCALING_EVENT_STATUSES, SERVICES
 
@@ -25,6 +25,23 @@ class OperatorControlsUpdate(BaseModel):
 
 class OperatorControls(OperatorControlsUpdate):
     updated_at: datetime
+
+
+class OperatorControlsPatch(BaseModel):
+    """A partial update: only the knobs present are written.
+
+    Writing only what changed is what stops a client holding stale values
+    (an old dashboard tab, say) from reverting a knob someone else moved.
+    """
+
+    alpha: float | None = Field(default=None, ge=ALPHA_MIN, le=ALPHA_MAX)
+    auto_scaling: bool | None = None
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> OperatorControlsPatch:
+        if self.alpha is None and self.auto_scaling is None:
+            raise ValueError("set at least one of alpha, auto_scaling")
+        return self
 
 
 class TelemetryPoint(BaseModel):

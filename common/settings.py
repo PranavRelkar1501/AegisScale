@@ -1,8 +1,9 @@
 """Typed, validated configuration from environment variables.
 
 Each service instantiates exactly one class below, so it only sees the
-settings it needs (least privilege): the streamer never receives the
-InfluxDB token, and only the API receives the API key.
+settings it needs (least privilege): only the daemon and the API receive
+the InfluxDB token; the dashboard reaches data through the API, with the
+API key, and the streamer receives neither.
 
 Field names map to environment variables case-insensitively:
 ``influx_token`` <- ``INFLUX_TOKEN``. Values are validated once at startup,
@@ -51,8 +52,11 @@ class DaemonSettings(KafkaSettings, InfluxSettings, MetricsSettings):
     pass
 
 
-class DashboardSettings(InfluxSettings):
-    pass
+class DashboardSettings(_Base):
+    # The dashboard is an API client: no database credentials.
+    api_url: str = "http://api:8000"
+    api_key: SecretStr = Field(min_length=1)  # required
+    api_timeout_s: float = Field(default=5.0, gt=0, le=60)
 
 
 class ApiSettings(InfluxSettings):

@@ -10,12 +10,11 @@ interactive operator console.
 │  streamer  │ ─────────────────▶ │ predictor daemon │  events, replicas       │   InfluxDB   │
 │ (aiokafka) │      Redpanda      │ (sklearn, async) │ ──────────────────────▶ │    2.7.12    │
 └────────────┘                    └──────────────────┘                         └──────┬───────┘
-                                                                          Flux        │
-                                                              ┌───────────────────────┤
-                                                       ┌──────▼──────┐         ┌──────▼──────┐
-                                                       │  Streamlit  │         │ FastAPI API │
-                                                       │  dashboard  │         │  /api/v1/*  │
-                                                       └─────────────┘         └─────────────┘
+                                                                                      │ Flux
+┌─────────────┐      X-API-Key: reads, PATCH /controls                         ┌──────▼──────┐
+│  Streamlit  │ ─────────────────────────────────────────────────────────────▶ │ FastAPI API │
+│  dashboard  │                                                                │  /api/v1/*  │
+└─────────────┘                                                                └─────────────┘
 
    optional (profile "observability"): Prometheus scrapes /metrics on the API, daemon and streamer
 ```
@@ -74,7 +73,8 @@ minute. (Restarting the streamer restarts both schedules.)
 | `influxdb` | Time-series store: buckets `telemetry_raw` + `autoscaling_events` | InfluxDB 2.7.12 |
 | `streamer` | Emits one telemetry payload per service per second with scheduled anomaly profiles | Python 3.11, `aiokafka`, `asyncio` |
 | `daemon` | Consumes telemetry, persists raw points, fits per-service linear models on a 60 s sliding window (`collections.deque`), forecasts T+15 min every 5 s, emits predictive scaling events, mutates a mock replica registry | Python 3.11, `aiokafka`, `scikit-learn`, `numpy`, `influxdb-client` |
-| `app` | Streamlit + Plotly operator console with background-refreshing fragments | Streamlit 1.38 |
+| `app` | Streamlit + Plotly operator console with background-refreshing fragments; an API client, with no database credentials | Streamlit 1.38, `requests` |
+| `api` | REST API over InfluxDB: validated queries, API-key auth, request ids, Prometheus metrics; the dashboard's only data source | FastAPI, `influxdb-client` |
 
 All services restart `unless-stopped`; Redpanda and InfluxDB persist state in
 named Docker volumes; all containers share one isolated bridge network.
@@ -92,8 +92,8 @@ named Docker volumes; all containers share one isolated bridge network.
 
 ## REST API
 
-A FastAPI service on http://localhost:8000 exposes the same data the
-dashboard reads. Interactive OpenAPI docs are at http://localhost:8000/docs.
+A FastAPI service on http://localhost:8000 is the one way in to the data:
+the dashboard reads and writes through it too. Interactive OpenAPI docs are at http://localhost:8000/docs.
 
 | Endpoint | Purpose |
 |---|---|
@@ -103,7 +103,8 @@ dashboard reads. Interactive OpenAPI docs are at http://localhost:8000/docs.
 | `GET /api/v1/forecasts` | Latest T+15m forecast per service |
 | `GET /api/v1/replicas` | Latest replica count per service |
 | `GET /api/v1/events` | Scaling events (`service`, `status`, `window_minutes`, `limit`, `offset`) |
-| `GET`/`PUT /api/v1/controls` | Read or set the operator knobs (alpha, automated scaling) |
+| `GET`/`PUT /api/v1/controls` | Read, or set both, operator knobs (alpha, automated scaling) |
+| `PATCH /api/v1/controls` | Set only the knobs given; the others keep their stored values |
 
 Every endpoint except `/health` requires an `X-API-Key` header:
 
@@ -196,7 +197,8 @@ including the structured access log:
 
 ### Operator knobs (sidebar → daemon feedback loop)
 
-The dashboard writes an `operator_controls` point into `autoscaling_events`;
+The dashboard sends `PATCH /api/v1/controls` with only the knob that moved,
+the API writes an `operator_controls` point into `autoscaling_events`, and
 the daemon re-reads it every prediction cycle:
 
 * **Model Anomaly Sensitivity Alpha** (0.01–1.0): mapped to the required
@@ -281,6 +283,7 @@ be unique.
 |---|---|
 | `permission denied ... docker.sock` | Add yourself to the `docker` group (see Prerequisites) and re-login. |
 | Port 8501 or 8086 already in use | Change the host port in `docker-compose.yml`, e.g. `"127.0.0.1:8502:8501"`. |
+| Dashboard says "Can't reach the AegisScale API" | `docker compose ps api` and `docker compose logs api`: the dashboard reads everything through the API, so it starts after the API is healthy and recovers by itself once the API is back. |
 | Dashboard says "Waiting for telemetry…" for > 2 min | `docker compose logs streamer daemon` — the backoff/retry logs identify which connection is failing. |
 | `streamer`/`daemon` exit at boot | They crash-exit after 5 failed connection attempts by design; `restart: unless-stopped` relaunches them — this self-heals once Redpanda/InfluxDB finish booting. |
 | `required variable ... is missing a value` | No `.env` yet: `cp .env.example .env`. |

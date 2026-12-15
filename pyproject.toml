@@ -31,7 +31,7 @@ ignore = [
 "tests/**" = ["S101", "S105", "S106"]  # asserts and fake credentials
 
 [tool.ruff.lint.isort]
-known-first-party = ["common", "autoscaler", "aegis_api"]
+known-first-party = ["common", "autoscaler", "aegis_api", "api_client"]
 known-local-folder = ["predictor", "api_main", "streamer_main"]
 
 [tool.ruff.lint.flake8-bugbear]
@@ -41,8 +41,8 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Security"
 
 [tool.mypy]
 python_version = "3.11"
-mypy_path = ["$MYPY_CONFIG_FILE_DIR", "$MYPY_CONFIG_FILE_DIR/daemon", "$MYPY_CONFIG_FILE_DIR/api"]
-files = ["common", "daemon/autoscaler", "daemon/predictor.py", "api/aegis_api", "api/main.py", "streamer/main.py", "app/ui.py"]
+mypy_path = ["$MYPY_CONFIG_FILE_DIR", "$MYPY_CONFIG_FILE_DIR/daemon", "$MYPY_CONFIG_FILE_DIR/api", "$MYPY_CONFIG_FILE_DIR/app"]
+files = ["common", "daemon/autoscaler", "daemon/predictor.py", "api/aegis_api", "api/main.py", "streamer/main.py", "app/ui.py", "app/api_client.py"]
 explicit_package_bases = true
 plugins = ["pydantic.mypy"]
 warn_unused_configs = true

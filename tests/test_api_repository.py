@@ -137,14 +137,17 @@ def test_influx_repository_maps_rows_to_models_and_writes_controls():
 
     async def scenario():
         replicas = await repo.latest_replicas(None)
-        await repo.write_controls(OperatorControls(alpha=0.4, auto_scaling=True, updated_at=NOW))
+        await repo.write_controls(at=NOW, alpha=0.4, auto_scaling=True)
+        await repo.write_controls(at=NOW, auto_scaling=False)
+        await repo.write_controls(at=NOW)  # nothing given: nothing written
         return replicas
 
     replicas = asyncio.run(scenario())
     assert replicas[0].active_replica_count == 4
-    ((bucket, line),) = written
-    assert bucket == "events"
-    assert line.startswith("operator_controls alpha=0.4,auto_scaling=true ")
+    assert [bucket for bucket, _ in written] == ["events", "events"]
+    both, toggle_only = (line for _, line in written)
+    assert both.startswith("operator_controls alpha=0.4,auto_scaling=true ")
+    assert toggle_only.startswith("operator_controls auto_scaling=false ")
 
 
 def test_ping_failure_reports_unhealthy_instead_of_raising():
