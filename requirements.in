@@ -1,0 +1,15 @@
+# Direct dependencies for local development and CI: everything the services
+# ship, plus test and lint tooling. Edit this (or a service's
+# requirements.in), then run scripts/lock.sh to regenerate the locks.
+-r streamer/requirements.in
+-r daemon/requirements.in
+-r app/requirements.in
+-r api/requirements.in
+
+# Dev / test tooling
+pytest==8.3.2
+httpx==0.27.0
+ruff==0.17.7
+mypy==2.4.1
+pre-commit==4.3.0
+uv==0.13.15        # scripts/lock.sh
