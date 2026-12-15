@@ -15,7 +15,6 @@ data refreshes stream in the background without full-page reruns.
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timezone
 from typing import Final
 
@@ -37,15 +36,14 @@ from common.constants import (
     STATUS_PENDING_SCALE_OUT,
 )
 from common.logs import json_stream_handler
+from common.settings import DashboardSettings
 
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
-INFLUX_URL: Final[str] = os.getenv("INFLUX_URL", "http://influxdb:8086")
-INFLUX_TOKEN: Final[str] = os.getenv("INFLUX_TOKEN", "local-dev-super-secret-token")
-INFLUX_ORG: Final[str] = os.getenv("INFLUX_ORG", "autoscaler-org")
-RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
-EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
+settings = DashboardSettings()
+RAW_BUCKET: Final[str] = settings.raw_bucket
+EVENTS_BUCKET: Final[str] = settings.events_bucket
 
 # Validated dark-surface categorical palette (fixed slot order, never cycled)
 # plus the reserved status yellow for scale-out flashes.
@@ -80,7 +78,12 @@ if not logger.handlers:
 # --------------------------------------------------------------------------
 @st.cache_resource(show_spinner=False)
 def influx_client() -> InfluxDBClient:
-    return InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG, timeout=10_000)
+    return InfluxDBClient(
+        url=settings.influx_url,
+        token=settings.influx_token.get_secret_value(),
+        org=settings.influx_org,
+        timeout=10_000,
+    )
 
 
 def query_frame(flux: str) -> pd.DataFrame:
@@ -425,7 +428,7 @@ def rootcause_panel() -> None:
     st.subheader("View 3 · Root-Cause Summary Panel")
     events = scaling_events(window="-2h")
     if events.empty:
-        st.info("No anomalies recorded yet — the first flash-sale window lands ~5 minutes after boot.")
+        st.info("No anomalies recorded yet — the first scaling events usually appear within a minute of the streamer starting.")
         return
 
     # Show the terminal record per event id (EXECUTED supersedes PENDING).

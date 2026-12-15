@@ -10,6 +10,7 @@ plotly==5.22.0
 pandas==2.2.2
 fastapi==0.111.0
 pydantic==2.7.1
+pydantic-settings==2.3.4
 
 # Dev / test tooling
 pytest==8.3.2

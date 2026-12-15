@@ -7,7 +7,6 @@ controls from InfluxDB and exposes them over HTTP with OpenAPI docs.
 from __future__ import annotations
 
 import asyncio
-import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -27,6 +26,7 @@ from common.constants import (
 )
 from common.influx import connect_influx as _connect_influx
 from common.logs import configure_logging
+from common.settings import ApiSettings
 from schemas import (
     ForecastPoint,
     OperatorControls,
@@ -39,18 +39,20 @@ from schemas import (
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
-INFLUX_URL: Final[str] = os.getenv("INFLUX_URL", "http://influxdb:8086")
-INFLUX_TOKEN: Final[str] = os.getenv("INFLUX_TOKEN", "local-dev-super-secret-token")
-INFLUX_ORG: Final[str] = os.getenv("INFLUX_ORG", "autoscaler-org")
-RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
-EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
-
-# No default on purpose: a missing API_KEY must not silently fall back to a
-# well-known value (fail closed). The app refuses to start without one.
-API_KEY: Final[str] = os.getenv("API_KEY", "")
+# API_KEY and INFLUX_TOKEN have no defaults (fail closed): a missing or
+# empty value is a validation error at import, so the app refuses to start
+# rather than silently falling back to a well-known value.
+settings = ApiSettings()
+INFLUX_URL: Final[str] = settings.influx_url
+INFLUX_ORG: Final[str] = settings.influx_org
+RAW_BUCKET: Final[str] = settings.raw_bucket
+EVENTS_BUCKET: Final[str] = settings.events_bucket
+API_KEY: Final[str] = settings.api_key.get_secret_value()
 API_KEY_HEADER: Final[str] = "X-API-Key"
 
-logger = configure_logging("api")
+# uvicorn installs its own plain-text handlers on these loggers before it
+# imports this module; taking them over routes request logs through JSON too.
+logger = configure_logging("api", adopt=("uvicorn", "uvicorn.error", "uvicorn.access"))
 
 
 # --------------------------------------------------------------------------
@@ -58,7 +60,10 @@ logger = configure_logging("api")
 # --------------------------------------------------------------------------
 async def connect_influx() -> InfluxDBClient:
     return await _connect_influx(
-        url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG, logger=logger
+        url=INFLUX_URL,
+        token=settings.influx_token.get_secret_value(),
+        org=INFLUX_ORG,
+        logger=logger,
     )
 
 

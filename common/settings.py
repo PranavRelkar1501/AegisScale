@@ -1,0 +1,54 @@
+"""Typed, validated configuration from environment variables.
+
+Each service instantiates exactly one class below, so it only sees the
+settings it needs (least privilege): the streamer never receives the
+InfluxDB token, and only the API receives the API key.
+
+Field names map to environment variables case-insensitively:
+``influx_token`` <- ``INFLUX_TOKEN``. Values are validated once at startup,
+so a bad config fails fast with a message naming the variable, instead of
+surfacing later as a confusing connection error.
+
+Secrets have no defaults (fail closed) and are ``SecretStr``: they print as
+``**********`` in reprs, logs and tracebacks; call ``.get_secret_value()``
+only where the raw value is handed to a client library.
+"""
+
+from __future__ import annotations
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class _Base(BaseSettings):
+    # extra="ignore": containers also carry PATH, HOSTNAME, etc.
+    model_config = SettingsConfigDict(extra="ignore")
+
+
+class KafkaSettings(_Base):
+    kafka_bootstrap_servers: str = "redpanda:29092"
+    telemetry_topic: str = "system-telemetry"
+
+
+class InfluxSettings(_Base):
+    influx_url: str = "http://influxdb:8086"
+    influx_token: SecretStr = Field(min_length=1)  # required
+    influx_org: str = "autoscaler-org"
+    raw_bucket: str = "telemetry_raw"
+    events_bucket: str = "autoscaling_events"
+
+
+class StreamerSettings(KafkaSettings):
+    pass
+
+
+class DaemonSettings(KafkaSettings, InfluxSettings):
+    pass
+
+
+class DashboardSettings(InfluxSettings):
+    pass
+
+
+class ApiSettings(InfluxSettings):
+    api_key: SecretStr = Field(min_length=1)  # required; empty is rejected too

@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import os
 import random
 import signal
 import time
@@ -31,12 +30,14 @@ from aiokafka.errors import KafkaError  # type: ignore[import]
 from common.constants import SERVICES as SERVICE_NAMES
 from common.logs import configure_logging
 from common.retry import retry_with_backoff
+from common.settings import StreamerSettings
 
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
-KAFKA_BOOTSTRAP: Final[str] = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "redpanda:29092")
-TELEMETRY_TOPIC: Final[str] = os.getenv("TELEMETRY_TOPIC", "system-telemetry")
+settings = StreamerSettings()
+KAFKA_BOOTSTRAP: Final[str] = settings.kafka_bootstrap_servers
+TELEMETRY_TOPIC: Final[str] = settings.telemetry_topic
 TICK_INTERVAL_S: Final[float] = 1.0
 
 FLASH_SALE_PERIOD_S: Final[float] = 300.0   # every 5 minutes

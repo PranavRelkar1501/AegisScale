@@ -10,7 +10,7 @@ SERVICES: Final[tuple[str, ...]] = ("auth-service", "payment-gateway", "order-ap
 
 # Operator-control defaults, used until an operator has written a value.
 # alpha 0.30 maps to the specified 0.80 confidence gate (see
-# daemon/predictor.py: confidence_gate).
+# daemon/autoscaler/forecasting.py: confidence_gate).
 DEFAULT_ALPHA: Final[float] = 0.30
 DEFAULT_AUTO_SCALING: Final[bool] = True
 ALPHA_MIN: Final[float] = 0.01

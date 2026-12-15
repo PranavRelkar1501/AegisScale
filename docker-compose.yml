@@ -1,5 +1,9 @@
 name: predictive-autoscaler
 
+# Secrets come from .env (see .env.example); ${VAR:?msg} makes compose refuse
+# to start with a clear message when one is missing. Each service gets only
+# the variables it needs.
+
 networks:
   autoscaler-net:
     driver: bridge
@@ -42,11 +46,11 @@ services:
       - "8086:8086"
     environment:
       DOCKER_INFLUXDB_INIT_MODE: setup
-      DOCKER_INFLUXDB_INIT_USERNAME: admin
-      DOCKER_INFLUXDB_INIT_PASSWORD: local-admin-pass
-      DOCKER_INFLUXDB_INIT_ORG: autoscaler-org
+      DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUX_ADMIN_USER:-admin}
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUX_ADMIN_PASSWORD:?set INFLUX_ADMIN_PASSWORD in .env (cp .env.example .env)}
+      DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG:-autoscaler-org}
       DOCKER_INFLUXDB_INIT_BUCKET: telemetry_raw
-      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: local-dev-super-secret-token
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_TOKEN:?set INFLUX_TOKEN in .env (cp .env.example .env)}
     volumes:
       - influxdb-data:/var/lib/influxdb2
       - influxdb-config:/etc/influxdb2
@@ -84,8 +88,8 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
       TELEMETRY_TOPIC: system-telemetry
       INFLUX_URL: http://influxdb:8086
-      INFLUX_TOKEN: local-dev-super-secret-token
-      INFLUX_ORG: autoscaler-org
+      INFLUX_TOKEN: ${INFLUX_TOKEN:?set INFLUX_TOKEN in .env (cp .env.example .env)}
+      INFLUX_ORG: ${INFLUX_ORG:-autoscaler-org}
       RAW_BUCKET: telemetry_raw
       EVENTS_BUCKET: autoscaling_events
     depends_on:
@@ -106,8 +110,8 @@ services:
       - "8501:8501"
     environment:
       INFLUX_URL: http://influxdb:8086
-      INFLUX_TOKEN: local-dev-super-secret-token
-      INFLUX_ORG: autoscaler-org
+      INFLUX_TOKEN: ${INFLUX_TOKEN:?set INFLUX_TOKEN in .env (cp .env.example .env)}
+      INFLUX_ORG: ${INFLUX_ORG:-autoscaler-org}
       RAW_BUCKET: telemetry_raw
       EVENTS_BUCKET: autoscaling_events
     depends_on:
@@ -126,11 +130,11 @@ services:
       - "8000:8000"
     environment:
       INFLUX_URL: http://influxdb:8086
-      INFLUX_TOKEN: local-dev-super-secret-token
-      INFLUX_ORG: autoscaler-org
+      INFLUX_TOKEN: ${INFLUX_TOKEN:?set INFLUX_TOKEN in .env (cp .env.example .env)}
+      INFLUX_ORG: ${INFLUX_ORG:-autoscaler-org}
       RAW_BUCKET: telemetry_raw
       EVENTS_BUCKET: autoscaling_events
-      API_KEY: local-dev-api-key   # required: the API refuses to start without it
+      API_KEY: ${API_KEY:?set API_KEY in .env (cp .env.example .env)}
     depends_on:
       influxdb:
         condition: service_healthy
