@@ -14,6 +14,7 @@ from aiokafka.errors import KafkaError
 from common.retry import retry_with_backoff
 
 from ..domain import Sample, TelemetryReading
+from ..ports import EngineMetrics, NullMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +47,22 @@ def parse_reading(payload: Any, *, default_replicas: int) -> TelemetryReading | 
 class KafkaTelemetrySource:
     """``TelemetrySource`` over an aiokafka consumer."""
 
-    def __init__(self, consumer: AIOKafkaConsumer, *, default_replicas: int) -> None:
+    def __init__(
+        self,
+        consumer: AIOKafkaConsumer,
+        *,
+        default_replicas: int,
+        metrics: EngineMetrics | None = None,
+    ) -> None:
         self._consumer = consumer
         self._default_replicas = default_replicas
+        self._metrics: EngineMetrics = metrics or NullMetrics()
 
     async def __aiter__(self) -> AsyncIterator[TelemetryReading]:
         async for message in self._consumer:
             reading = parse_reading(message.value, default_replicas=self._default_replicas)
             if reading is None:
+                self._metrics.reading_dropped()
                 logger.warning("Dropping malformed telemetry payload: %s", message.value)
                 continue
             yield reading
@@ -63,7 +72,12 @@ class KafkaTelemetrySource:
 
     @classmethod
     async def connect(
-        cls, *, bootstrap_servers: str, topic: str, default_replicas: int
+        cls,
+        *,
+        bootstrap_servers: str,
+        topic: str,
+        default_replicas: int,
+        metrics: EngineMetrics | None = None,
     ) -> KafkaTelemetrySource:
         """Start a consumer, retrying with backoff while the broker boots."""
 
@@ -89,7 +103,7 @@ class KafkaTelemetrySource:
             logger=logger,
             retry_on=(KafkaError, OSError),  # KafkaConnectionError is a KafkaError
         )
-        return cls(consumer, default_replicas=default_replicas)
+        return cls(consumer, default_replicas=default_replicas, metrics=metrics)
 
 
 def _decode_json(raw: bytes) -> Any:

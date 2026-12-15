@@ -3,3 +3,4 @@ uvicorn[standard]==0.29.0
 influxdb-client==1.43.0
 pydantic==2.7.1
 pydantic-settings==2.3.4
+prometheus-client==0.26.0

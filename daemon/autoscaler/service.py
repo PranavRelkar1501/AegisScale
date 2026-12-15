@@ -27,7 +27,7 @@ from .forecasting import (
     fit_forecast,
 )
 from .policy import Thresholds, decide, select_breach, should_alert
-from .ports import Store, TelemetrySource
+from .ports import EngineMetrics, NullMetrics, Store, TelemetrySource
 from .registry import ReplicaLimits, ReplicaRegistry
 
 logger = logging.getLogger(__name__)
@@ -58,9 +58,11 @@ class PredictorDaemon:
         services: Sequence[str],
         config: EngineConfig = EngineConfig(),
         clock: Callable[[], float] = time.monotonic,
+        metrics: EngineMetrics | None = None,
     ) -> None:
         self.source = source
         self.store = store
+        self.metrics: EngineMetrics = metrics or NullMetrics()
         self.services = tuple(services)
         self.config = config
         self._clock = clock
@@ -80,9 +82,8 @@ class PredictorDaemon:
             window = self.windows.get(reading.service)
             if window is not None:
                 window.append(reading.sample)
-            await self._best_effort(
-                self.store.write_reading(reading), "Failed writing raw telemetry point"
-            )
+            self.metrics.reading_ingested(reading.service)
+            await self._best_effort(self.store.write_reading(reading), "write_reading")
 
     # -------------------------------------------------------------- controls
     async def refresh_controls(self) -> None:
@@ -107,14 +108,18 @@ class PredictorDaemon:
 
     async def predict_once(self) -> None:
         """One tick: refresh controls, forecast each service, act on breaches."""
+        started = time.perf_counter()
         await self.refresh_controls()
         gate = confidence_gate(self.controls.alpha)
         for service in self.services:
             await self._evaluate(service, gate)
+        replicas = await self.registry.snapshot()
+        self.metrics.replicas_observed(replicas)
         await self._best_effort(
-            self.store.write_replica_state(await self.registry.snapshot(), _utcnow()),
-            "Failed writing replica state",
+            self.store.write_replica_state(replicas, _utcnow()), "write_replica_state"
         )
+        # Also the liveness signal: the healthcheck fails if ticks stop.
+        self.metrics.tick_completed(time.perf_counter() - started)
 
     def forecast(self, service: str) -> dict[Metric, Forecast]:
         window = self.windows[service]
@@ -134,12 +139,14 @@ class PredictorDaemon:
         if len(self.windows[service]) < self.config.min_samples:
             return
         forecasts = self.forecast(service)
+        for forecast in forecasts.values():
+            self.metrics.forecast_made(service, forecast)
         if forecasts:
             await self._best_effort(
                 self.store.write_forecasts(
                     service, forecasts, horizon_s=self.config.horizon_s, at=_utcnow()
                 ),
-                "Failed writing forecast point",
+                "write_forecasts",
             )
 
         breach = select_breach(forecasts, self.config.thresholds)
@@ -190,9 +197,8 @@ class PredictorDaemon:
             replicas_before=before,
             replicas_after=after,
         )
-        await self._best_effort(
-            self.store.write_event(event), f"Failed writing scaling event {event.event_id}"
-        )
+        self.metrics.scaling_event(event)
+        await self._best_effort(self.store.write_event(event), "write_event")
         logger.info(
             "Predictive alert %s: service=%s %s replicas %d->%d status=%s",
             event.event_id,
@@ -212,19 +218,18 @@ class PredictorDaemon:
     async def _confirm(self, event: ScalingEvent) -> None:
         await asyncio.sleep(self.config.actuation_delay_s)
         executed = event.with_status(STATUS_EXECUTED, _utcnow())
-        await self._best_effort(
-            self.store.write_event(executed), f"Failed writing scaling event {event.event_id}"
-        )
+        self.metrics.scaling_event(executed)
+        await self._best_effort(self.store.write_event(executed), "write_event")
 
     # ---------------------------------------------------------------- helpers
-    @staticmethod
-    async def _best_effort(write: Awaitable[None], message: str) -> None:
-        """A failed write is logged and skipped: one bad write to the store
-        must not kill the loop that keeps forecasting for every service."""
+    async def _best_effort(self, write: Awaitable[None], operation: str) -> None:
+        """A failed write is logged, counted and skipped: one bad write to the
+        store must not kill the loop that keeps forecasting for every service."""
         try:
             await write
         except Exception:
-            logger.exception(message)
+            self.metrics.store_write_failed(operation)
+            logger.exception("Store write failed", extra={"operation": operation})
 
     def _spawn_background(self, coro: Coroutine[Any, Any, None], *, name: str) -> None:
         # The event loop keeps only a weak reference to tasks, so hold a

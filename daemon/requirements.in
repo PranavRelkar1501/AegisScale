@@ -4,3 +4,4 @@ scikit-learn==1.4.2
 influxdb-client==1.43.0
 pydantic==2.7.1
 pydantic-settings==2.3.4
+prometheus-client==0.26.0

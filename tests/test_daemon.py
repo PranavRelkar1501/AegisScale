@@ -328,3 +328,90 @@ def test_telemetry_for_unknown_services_is_stored_but_not_modelled():
     daemon = asyncio.run(scenario())
     assert len(store.readings) == 3
     assert "not-a-service" not in daemon.windows
+
+
+# --------------------------------------------------------------------------
+# Metrics (EngineMetrics port)
+# --------------------------------------------------------------------------
+class RecordingMetrics:
+    def __init__(self) -> None:
+        self.ingested: list[str] = []
+        self.dropped = 0
+        self.forecasts: list[tuple[str, Metric]] = []
+        self.events: list[tuple[str, str]] = []
+        self.replicas: list[dict[str, int]] = []
+        self.ticks: list[float] = []
+        self.failures: list[str] = []
+
+    def reading_ingested(self, service: str) -> None:
+        self.ingested.append(service)
+
+    def reading_dropped(self) -> None:
+        self.dropped += 1
+
+    def forecast_made(self, service: str, forecast: Forecast) -> None:
+        self.forecasts.append((service, forecast.metric))
+
+    def scaling_event(self, event: ScalingEvent) -> None:
+        self.events.append((event.action.value, event.status))
+
+    def replicas_observed(self, counts: Mapping[str, int]) -> None:
+        self.replicas.append(dict(counts))
+
+    def tick_completed(self, duration_s: float) -> None:
+        self.ticks.append(duration_s)
+
+    def store_write_failed(self, operation: str) -> None:
+        self.failures.append(operation)
+
+
+def test_engine_reports_its_activity_through_the_metrics_port():
+    metrics = RecordingMetrics()
+
+    async def scenario() -> None:
+        daemon = PredictorDaemon(
+            ListSource(_ramp("order-api")),
+            MemoryStore(),
+            services=SERVICES,
+            config=EngineConfig(actuation_delay_s=0.0),
+            metrics=metrics,
+        )
+        await daemon.ingest_loop()
+        await daemon.predict_once()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(scenario())
+    assert metrics.ingested == ["order-api"] * 30
+    assert ("order-api", "cpu") in metrics.forecasts
+    assert metrics.events == [
+        ("SCALE_OUT", STATUS_PENDING_SCALE_OUT),
+        ("SCALE_OUT", STATUS_EXECUTED),
+    ]
+    assert metrics.replicas[-1]["order-api"] == 5
+    assert len(metrics.ticks) == 1 and metrics.ticks[0] >= 0
+
+
+def test_failed_store_writes_are_counted_by_operation():
+    metrics = RecordingMetrics()
+
+    async def scenario() -> None:
+        daemon = PredictorDaemon(
+            ListSource(_ramp("order-api", n=3)), FailingStore(), services=SERVICES, metrics=metrics
+        )
+        await daemon.ingest_loop()
+
+    asyncio.run(scenario())
+    assert metrics.failures == ["write_reading"] * 3
+
+
+def test_a_tick_still_counts_when_there_is_no_telemetry():
+    # The tick gauge is the daemon's liveness signal: it must advance even
+    # when the streamer is down, or the healthcheck would flap.
+    metrics = RecordingMetrics()
+
+    async def scenario() -> None:
+        daemon = PredictorDaemon(SilentSource(), MemoryStore(), services=SERVICES, metrics=metrics)
+        await daemon.predict_once()
+
+    asyncio.run(scenario())
+    assert len(metrics.ticks) == 1
