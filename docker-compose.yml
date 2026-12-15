@@ -3,6 +3,23 @@ name: predictive-autoscaler
 # Secrets come from .env (see .env.example); ${VAR:?msg} makes compose refuse
 # to start with a clear message when one is missing. Each service gets only
 # the variables it needs.
+#
+# Published ports bind to 127.0.0.1 only: the dashboard, API and InfluxDB UI
+# are reachable from this machine, not from the rest of the network. To
+# expose one deliberately, drop the "127.0.0.1:" prefix.
+
+# Runtime hardening shared by the four application services. Each image
+# already runs as an unprivileged user (uid 10001, see the Dockerfiles).
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true              # code and venv are immutable at runtime
+  tmpfs:
+    - /tmp:size=64m            # the only writable path
+  cap_drop: [ALL]              # no service needs any Linux capability
+  security_opt:
+    - no-new-privileges:true   # setuid binaries can't raise privileges
+  networks:
+    - autoscaler-net
 
 networks:
   autoscaler-net:
@@ -15,7 +32,7 @@ volumes:
 
 services:
   redpanda:
-    image: docker.redpanda.com/redpandadata/redpanda:v23.2.1
+    image: docker.redpanda.com/redpandadata/redpanda:v23.2.1@sha256:5ca2a26f166e1cd52d32c35dbdaf2e230f60df03261ee743e41dba18ac370724
     container_name: redpanda
     restart: unless-stopped
     command:
@@ -39,11 +56,11 @@ services:
       start_period: 10s
 
   influxdb:
-    image: influxdb:2.7
+    image: influxdb:2.7.12@sha256:b8d940ca9376f85118260f5b6bd236b8a00b1749c3350c5578d4cde8e27f31f2
     container_name: influxdb
     restart: unless-stopped
     ports:
-      - "8086:8086"
+      - "127.0.0.1:8086:8086"
     environment:
       DOCKER_INFLUXDB_INIT_MODE: setup
       DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUX_ADMIN_USER:-admin}
@@ -68,22 +85,28 @@ services:
       context: .            # repo root, so the image can COPY common/
       dockerfile: streamer/Dockerfile
     container_name: telemetry-streamer
-    restart: unless-stopped
+    <<: *hardened
+    deploy:
+      resources:
+        limits:
+          memory: 128M
     environment:
       KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
       TELEMETRY_TOPIC: system-telemetry
     depends_on:
       redpanda:
         condition: service_healthy
-    networks:
-      - autoscaler-net
 
   daemon:
     build:
       context: .            # repo root, so the image can COPY common/
       dockerfile: daemon/Dockerfile
     container_name: predictor-daemon
-    restart: unless-stopped
+    <<: *hardened
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     environment:
       KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
       TELEMETRY_TOPIC: system-telemetry
@@ -97,17 +120,19 @@ services:
         condition: service_healthy
       influxdb:
         condition: service_healthy
-    networks:
-      - autoscaler-net
 
   app:
     build:
       context: .            # repo root, so the image can COPY common/
       dockerfile: app/Dockerfile
     container_name: monitoring-dashboard
-    restart: unless-stopped
+    <<: *hardened
+    deploy:
+      resources:
+        limits:
+          memory: 768M
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     environment:
       INFLUX_URL: http://influxdb:8086
       INFLUX_TOKEN: ${INFLUX_TOKEN:?set INFLUX_TOKEN in .env (cp .env.example .env)}
@@ -117,17 +142,25 @@ services:
     depends_on:
       influxdb:
         condition: service_healthy
-    networks:
-      - autoscaler-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   api:
     build:
       context: .            # repo root, so the image can COPY common/
       dockerfile: api/Dockerfile
     container_name: predictor-api
-    restart: unless-stopped
+    <<: *hardened
+    deploy:
+      resources:
+        limits:
+          memory: 256M
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       INFLUX_URL: http://influxdb:8086
       INFLUX_TOKEN: ${INFLUX_TOKEN:?set INFLUX_TOKEN in .env (cp .env.example .env)}
@@ -138,8 +171,6 @@ services:
     depends_on:
       influxdb:
         condition: service_healthy
-    networks:
-      - autoscaler-net
     healthcheck:
       # urlopen raises on the 503 /health returns when InfluxDB is down.
       # (python:3.11-slim has no curl.)

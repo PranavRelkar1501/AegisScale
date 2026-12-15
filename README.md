@@ -64,13 +64,24 @@ minute. (Restarting the streamer restarts both schedules.)
 | Service | Role | Tech |
 |---|---|---|
 | `redpanda` | Kafka-compatible event backbone (`redpanda:29092` in-network) | Redpanda v23.2.1 |
-| `influxdb` | Time-series store: buckets `telemetry_raw` + `autoscaling_events` | InfluxDB 2.7 |
+| `influxdb` | Time-series store: buckets `telemetry_raw` + `autoscaling_events` | InfluxDB 2.7.12 |
 | `streamer` | Emits one telemetry payload per service per second with scheduled anomaly profiles | Python 3.11, `aiokafka`, `asyncio` |
 | `daemon` | Consumes telemetry, persists raw points, fits per-service linear models on a 60 s sliding window (`collections.deque`), forecasts T+15 min every 5 s, emits predictive scaling events, mutates a mock replica registry | Python 3.11, `aiokafka`, `scikit-learn`, `numpy`, `influxdb-client` |
 | `app` | Streamlit + Plotly operator console with background-refreshing fragments | Streamlit 1.38 |
 
 All services restart `unless-stopped`; Redpanda and InfluxDB persist state in
 named Docker volumes; all containers share one isolated bridge network.
+
+### Container security
+
+| Layer | Control |
+|---|---|
+| Supply chain | Every Python dependency, transitive ones included, is pinned with hashes (`requirements.txt` locks, installed with `--require-hashes`). Base and infrastructure images are pinned by version **and** digest; Dependabot proposes digest and GitHub Actions updates. |
+| Image | Multi-stage build: dependencies are installed into a venv in a `deps` stage, and the runtime stage receives only the venv and the source. |
+| User | Each application image runs as an unprivileged user (uid 10001). Source files stay root-owned, so a compromised process can't modify its own code. CI fails if an image runs as root. |
+| Runtime | `read_only` root filesystem with a small `/tmp` tmpfs, `cap_drop: [ALL]`, `no-new-privileges`, and a memory limit per service (`docker-compose.yml`, `x-hardened`). |
+| Network | Published ports bind to `127.0.0.1`, so the dashboard, API and InfluxDB UI aren't reachable from the LAN. Remove the prefix in `docker-compose.yml` to expose one deliberately. |
+| Health | The API and dashboard have healthchecks, as do Redpanda and InfluxDB. |
 
 ## REST API
 
@@ -213,7 +224,7 @@ be unique.
 | Symptom | Fix |
 |---|---|
 | `permission denied ... docker.sock` | Add yourself to the `docker` group (see Prerequisites) and re-login. |
-| Port 8501 or 8086 already in use | Change the left side of the port mapping in `docker-compose.yml`, e.g. `"8502:8501"`. |
+| Port 8501 or 8086 already in use | Change the host port in `docker-compose.yml`, e.g. `"127.0.0.1:8502:8501"`. |
 | Dashboard says "Waiting for telemetry…" for > 2 min | `docker compose logs streamer daemon` — the backoff/retry logs identify which connection is failing. |
 | `streamer`/`daemon` exit at boot | They crash-exit after 5 failed connection attempts by design; `restart: unless-stopped` relaunches them — this self-heals once Redpanda/InfluxDB finish booting. |
 | `required variable ... is missing a value` | No `.env` yet: `cp .env.example .env`. |
@@ -235,20 +246,32 @@ mypy                                    # type check (files set in pyproject.tom
 pytest                                  # unit tests; warnings are errors
 ```
 
-`requirements.txt` at the repo root is a consolidated dev environment
-(including the pinned ruff, mypy and pre-commit versions); each service's
-own `requirements.txt` is what actually ships in its container image. All
-tool configuration lives in `pyproject.toml`.
+Dependencies are declared in `requirements.in` files and locked into
+`requirements.txt` with exact versions and hashes for every package,
+transitive ones included. The root `requirements.in` is the dev
+environment (all services plus ruff, mypy, pre-commit and uv); each
+service's lock is what ships in its image, and is constrained to the root
+lock, so tests run exactly the versions the images ship. To add or
+upgrade a dependency:
+
+```bash
+# edit the relevant requirements.in, then:
+scripts/lock.sh                          # re-lock; existing pins are kept
+scripts/lock.sh --upgrade-package NAME   # deliberately move one package
+```
+
+CI fails if a lock is out of date. All tool configuration lives in
+`pyproject.toml`.
 
 CI (`.github/workflows/ci.yml`) runs four parallel jobs on every push and
 pull request:
 
 | Job | What it checks |
 |---|---|
-| Lint & format | `ruff check` (incl. bugbear, bandit, async pitfalls) and `ruff format --check` |
+| Lint & format | `ruff check` (incl. bugbear, bandit, async pitfalls), `ruff format --check`, and that the dependency locks are current |
 | Type check | `mypy` with `disallow_untyped_defs` and the pydantic plugin |
 | Unit tests | `pytest`, with warnings treated as errors |
-| Build images | `docker compose config`, `docker compose build`, then imports each entrypoint inside its image |
+| Build images | `docker compose config`, `docker compose build`, then imports each entrypoint inside its image and asserts it isn't running as root |
 
 To make `git blame` skip the formatting-only commit locally, run
 `git config blame.ignoreRevsFile .git-blame-ignore-revs` (GitHub does this automatically).
