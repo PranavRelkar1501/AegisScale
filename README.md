@@ -246,7 +246,27 @@ every service is built with the **repo root** as its Docker build context
 
 To tune the simulation: anomaly cadence lives at the top of
 `streamer/main.py` (`FLASH_SALE_PERIOD_S`, `MEMORY_LEAK_PERIOD_S`); model
-thresholds and cooldowns live at the top of `daemon/predictor.py`.
+thresholds and cooldowns are the defaults of `EngineConfig`
+(`daemon/autoscaler/service.py`) and `Thresholds` (`daemon/autoscaler/policy.py`).
+
+### Daemon layout
+
+The daemon is layered so the decision logic never touches infrastructure.
+Dependencies point inward: adapters → service → policy/forecasting → domain.
+
+| Module (`daemon/autoscaler/`) | Responsibility | I/O? |
+|---|---|---|
+| `domain.py` | Value objects: `Sample`, `Forecast`, `ScalingEvent`, `OperatorControls` | no |
+| `forecasting.py` | Sliding window, linear fit, confidence gate | no |
+| `policy.py` | Which forecast breaches, and what to do about it (pure functions) | no |
+| `registry.py` | Replica counts (mock actuator), injectable clock | no |
+| `ports.py` | `Protocol`s the engine needs: `TelemetrySource`, `Store` | no |
+| `service.py` | Ingest/predict loops, failure containment, shutdown | via ports |
+| `adapters/kafka.py`, `adapters/influx.py` | Redpanda and InfluxDB implementations of the ports | yes |
+
+`daemon/predictor.py` is the composition root: it reads settings, builds
+the real adapters and starts the service. Tests drive the service with
+in-memory fakes of the ports and test the policy with plain values.
 
 ## Teardown
 

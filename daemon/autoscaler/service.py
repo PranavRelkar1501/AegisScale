@@ -1,0 +1,277 @@
+"""Orchestration: the ingest and prediction loops, and their lifecycle.
+
+Every decision is delegated to ``forecasting`` and ``policy``; every side
+effect goes through a port. This module owns only *when* things happen,
+how failures are contained, and shutdown.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from common.constants import STATUS_EXECUTED, STATUS_PENDING_SCALE_OUT
+
+from .domain import METRICS, Forecast, Metric, OperatorControls, ScalingEvent, new_event_id
+from .forecasting import (
+    FORECAST_HORIZON_S,
+    MIN_SAMPLES_FOR_FIT,
+    WINDOW_SECONDS,
+    SlidingWindow,
+    confidence_gate,
+    fit_forecast,
+)
+from .policy import Thresholds, decide, select_breach, should_alert
+from .ports import Store, TelemetrySource
+from .registry import ReplicaLimits, ReplicaRegistry
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    window_s: float = WINDOW_SECONDS
+    prediction_interval_s: float = 5.0
+    horizon_s: float = FORECAST_HORIZON_S
+    min_samples: int = MIN_SAMPLES_FOR_FIT
+    alert_cooldown_s: float = 90.0
+    actuation_delay_s: float = 2.0  # mock PENDING -> EXECUTED latency
+    thresholds: Thresholds = field(default_factory=Thresholds)
+    replicas: ReplicaLimits = field(default_factory=ReplicaLimits)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class PredictorDaemon:
+    def __init__(
+        self,
+        source: TelemetrySource,
+        store: Store,
+        *,
+        services: Sequence[str],
+        config: EngineConfig = EngineConfig(),
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.source = source
+        self.store = store
+        self.services = tuple(services)
+        self.config = config
+        self._clock = clock
+        self.windows = {svc: SlidingWindow(config.window_s) for svc in self.services}
+        self.registry = ReplicaRegistry(self.services, config.replicas, clock)
+        self.controls = OperatorControls()
+        self._last_alert_at = {svc: float("-inf") for svc in self.services}
+        self._stop = asyncio.Event()
+        self._background: set[asyncio.Task[None]] = set()
+
+    # ---------------------------------------------------------------- ingest
+    async def ingest_loop(self) -> None:
+        """Feed the sliding windows and persist every raw reading."""
+        async for reading in self.source:
+            if self._stop.is_set():
+                break
+            window = self.windows.get(reading.service)
+            if window is not None:
+                window.append(reading.sample)
+            await self._best_effort(
+                self.store.write_reading(reading), "Failed writing raw telemetry point"
+            )
+
+    # -------------------------------------------------------------- controls
+    async def refresh_controls(self) -> None:
+        """Pull the latest operator knob values; keep the old ones on failure."""
+        try:
+            updates = await self.store.read_controls()
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed reading operator controls; keeping previous values")
+            return
+        for update in updates:
+            self.controls.apply(update)
+
+    # ------------------------------------------------------------- inference
+    async def prediction_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(
+                    self._stop.wait(), timeout=self.config.prediction_interval_s
+                )
+                break
+            except TimeoutError:
+                pass
+            await self.predict_once()
+
+    async def predict_once(self) -> None:
+        """One tick: refresh controls, forecast each service, act on breaches."""
+        await self.refresh_controls()
+        gate = confidence_gate(self.controls.alpha)
+        for service in self.services:
+            await self._evaluate(service, gate)
+        await self._best_effort(
+            self.store.write_replica_state(await self.registry.snapshot(), _utcnow()),
+            "Failed writing replica state",
+        )
+
+    def forecast(self, service: str) -> dict[Metric, Forecast]:
+        window = self.windows[service]
+        forecasts: dict[Metric, Forecast] = {}
+        for metric in METRICS:
+            f = fit_forecast(
+                *window.arrays(metric),
+                metric=metric,
+                horizon_s=self.config.horizon_s,
+                min_samples=self.config.min_samples,
+            )
+            if f is not None:
+                forecasts[metric] = f
+        return forecasts
+
+    async def _evaluate(self, service: str, gate: float) -> None:
+        if len(self.windows[service]) < self.config.min_samples:
+            return
+        forecasts = self.forecast(service)
+        if forecasts:
+            await self._best_effort(
+                self.store.write_forecasts(
+                    service, forecasts, horizon_s=self.config.horizon_s, at=_utcnow()
+                ),
+                "Failed writing forecast point",
+            )
+
+        breach = select_breach(forecasts, self.config.thresholds)
+        now_s = self._clock()
+        if breach is not None and should_alert(
+            breach,
+            gate=gate,
+            now_s=now_s,
+            last_alert_s=self._last_alert_at[service],
+            cooldown_s=self.config.alert_cooldown_s,
+        ):
+            self._last_alert_at[service] = now_s
+            await self.handle_breach(service, breach)
+        elif breach is None:
+            scale_in = await self.registry.maybe_scale_in(service)
+            if scale_in is not None:
+                logger.info(
+                    "Scale-in %s: %d -> %d replicas after quiet period",
+                    service, scale_in[0], scale_in[1],
+                )
+
+    # ------------------------------------------------------------- actuation
+    async def handle_breach(self, service: str, breach: Forecast) -> ScalingEvent:
+        """Decide, apply the decision to the registry, and record the event."""
+        now = _utcnow()
+        decision = decide(
+            breach,
+            auto_scaling=self.controls.auto_scaling,
+            thresholds=self.config.thresholds,
+            horizon_s=self.config.horizon_s,
+            now=now,
+        )
+        if decision.scale_out:
+            before, after = await self.registry.scale_out(service)
+        else:
+            before = after = await self.registry.count(service)
+
+        event = ScalingEvent(
+            event_id=new_event_id(decision.action),
+            service=service,
+            action=decision.action,
+            status=decision.status,
+            trigger_ts=now,
+            predicted_breach_time=decision.predicted_breach_time,
+            metric_context=decision.metric_context,
+            replicas_before=before,
+            replicas_after=after,
+        )
+        await self._best_effort(
+            self.store.write_event(event), f"Failed writing scaling event {event.event_id}"
+        )
+        logger.info(
+            "Predictive alert %s: service=%s %s replicas %d->%d status=%s",
+            event.event_id, service, event.metric_context, before, after, event.status,
+        )
+
+        if event.status == STATUS_PENDING_SCALE_OUT:
+            # Confirm in the background: awaiting the actuation delay here
+            # would stall forecasting for *every* service for the whole delay.
+            self._spawn_background(self._confirm(event), name=f"confirm-{event.event_id}")
+        return event
+
+    async def _confirm(self, event: ScalingEvent) -> None:
+        await asyncio.sleep(self.config.actuation_delay_s)
+        executed = event.with_status(STATUS_EXECUTED, _utcnow())
+        await self._best_effort(
+            self.store.write_event(executed), f"Failed writing scaling event {event.event_id}"
+        )
+
+    # ---------------------------------------------------------------- helpers
+    @staticmethod
+    async def _best_effort(write: Awaitable[None], message: str) -> None:
+        """A failed write is logged and skipped: one bad write to the store
+        must not kill the loop that keeps forecasting for every service."""
+        try:
+            await write
+        except Exception:  # noqa: BLE001
+            logger.exception(message)
+
+    def _spawn_background(self, coro: Coroutine[Any, Any, None], *, name: str) -> None:
+        # The event loop keeps only a weak reference to tasks, so hold a
+        # strong one until the task finishes or it may be GC'd mid-flight.
+        task = asyncio.create_task(coro, name=name)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _drain_background(self) -> None:
+        """Let in-flight confirmations finish so EXECUTED records aren't lost."""
+        if not self._background:
+            return
+        _, pending = await asyncio.wait(
+            set(self._background), timeout=self.config.actuation_delay_s + 5.0
+        )
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    # ------------------------------------------------------------- lifecycle
+    def request_stop(self) -> None:
+        self._stop.set()
+
+    async def run(self) -> None:
+        """Run until a stop is requested or either loop fails.
+
+        Waiting on the stop event itself, rather than on both loops to end,
+        matters: ingest_loop sits inside ``async for reading in source`` and
+        only sees the stop flag when the *next* message arrives. With the
+        streamer down that never happens, and shutdown hung until SIGKILL.
+        """
+        tasks = [
+            asyncio.create_task(self.ingest_loop(), name="ingest"),
+            asyncio.create_task(self.prediction_loop(), name="predict"),
+        ]
+        stop_waiter = asyncio.create_task(self._stop.wait(), name="stop")
+        try:
+            done, _ = await asyncio.wait(
+                {*tasks, stop_waiter}, return_when=asyncio.FIRST_COMPLETED
+            )
+            # Re-raise a crashed loop so the process exits non-zero and
+            # `restart: unless-stopped` brings the daemon back.
+            for task in done:
+                if task is not stop_waiter and not task.cancelled():
+                    exc = task.exception()
+                    if exc is not None:
+                        raise exc
+        finally:
+            for task in (*tasks, stop_waiter):
+                task.cancel()
+            await asyncio.gather(*tasks, stop_waiter, return_exceptions=True)
+            await self._drain_background()
+            await self.source.stop()
+            await self.store.close()
+            logger.info("Predictor daemon stopped")

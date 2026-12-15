@@ -24,6 +24,8 @@ os.environ.setdefault("API_KEY", "test-api-key")
 # Every service imports the shared ``common`` package. In containers it sits
 # next to the entrypoint in /srv; here, the repo root provides it.
 sys.path.insert(0, str(REPO_ROOT))
+# The daemon's engine package sits next to its entrypoint (as in /srv).
+sys.path.insert(0, str(REPO_ROOT / "daemon"))
 
 
 def _load(module_name: str, file_path: Path) -> ModuleType:

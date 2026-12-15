@@ -10,6 +10,7 @@ COPY daemon/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY common/ ./common/
+COPY daemon/autoscaler/ ./autoscaler/
 COPY daemon/predictor.py .
 
 CMD ["python", "predictor.py"]
