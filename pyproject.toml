@@ -77,4 +77,7 @@ filterwarnings = [
     # anyio memory streams that __exit__ never closes. Fixed upstream in later
     # starlette; drop this line when fastapi is upgraded.
     "ignore:Exception ignored in. <function MemoryObjectReceiveStream.__del__:pytest.PytestUnraisableExceptionWarning",
+    # Same old starlette, newer anyio (a transitive, unpinned dependency):
+    # starlette.testclient still uses an alias that anyio now deprecates.
+    "ignore:The anyio.abc.BlockingPortal alias is deprecated:DeprecationWarning",
 ]
