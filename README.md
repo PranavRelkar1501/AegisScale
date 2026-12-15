@@ -268,6 +268,25 @@ Dependencies point inward: adapters → service → policy/forecasting → domai
 the real adapters and starts the service. Tests drive the service with
 in-memory fakes of the ports and test the policy with plain values.
 
+### API layout
+
+The API follows the same shape: thin routers over a repository port.
+
+| Module (`api/aegis_api/`) | Responsibility |
+|---|---|
+| `schemas.py` | HTTP contract; `ServiceName`/`EventStatus` enums generated from `common/constants.py` |
+| `routers/` | `health`, `metrics`, `controls`: validate, call the repository, return models |
+| `repository.py` | `Repository` Protocol, `InfluxRepository`, and the Flux builders as pure functions |
+| `controls.py` | Per-field merge of stored operator controls (pure) |
+| `security.py` | API-key dependency; the key is injected, not a global |
+| `app.py` | `create_app(settings, repository=...)` application factory |
+
+`api/main.py` is the composition root (`uvicorn main:app`). Query
+parameters are validated declaratively (enums, `ge`/`le` bounds), so bad
+input is a `422` before any handler runs, the allowed values appear in the
+OpenAPI docs, and only enum members and range-checked integers ever reach
+a Flux query. Tests build the app around an in-memory repository.
+
 ## Teardown
 
 ```bash

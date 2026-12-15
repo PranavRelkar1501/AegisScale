@@ -79,10 +79,12 @@ def test_json_log_formatter_escapes_quotes_and_newlines():
 
 def test_shared_constants_are_wired_into_every_service():
     # The point of common/: one source of truth, not four copies.
-    import api_main
     import predictor
     import streamer_main
+    from aegis_api.schemas import EventStatus, ServiceName
 
-    assert predictor.SERVICES == api_main.SERVICES == SERVICES
+    assert predictor.SERVICES == SERVICES
     assert tuple(p.name for p in streamer_main.SERVICES) == SERVICES
-    assert api_main.SCALING_EVENT_STATUSES == SCALING_EVENT_STATUSES
+    # The API's query-param enums are generated from the same constants.
+    assert tuple(s.value for s in ServiceName) == SERVICES
+    assert tuple(s.value for s in EventStatus) == SCALING_EVENT_STATUSES
