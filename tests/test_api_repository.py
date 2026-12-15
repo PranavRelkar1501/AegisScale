@@ -7,7 +7,7 @@ functions, without HTTP or InfluxDB.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -26,7 +26,7 @@ from aegis_api.repository import (
 from aegis_api.schemas import EventStatus, OperatorControls, ServiceName
 from common.constants import ALPHA_MAX, DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
 
-NOW = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 15, 12, tzinfo=UTC)
 ORDER_API = ServiceName("order-api")
 
 
@@ -68,7 +68,9 @@ def test_events_flux_groups_before_sort_and_limit():
 
 
 def test_events_flux_filters_status_after_pivot_and_service_before():
-    flux = events_flux("events", EventQuery(service=ORDER_API, status=EventStatus("EXECUTED_SUCCESSFULLY")))
+    flux = events_flux(
+        "events", EventQuery(service=ORDER_API, status=EventStatus("EXECUTED_SUCCESSFULLY"))
+    )
     assert 'r.target_service == "order-api"' in flux
     assert 'r.system_status == "EXECUTED_SUCCESSFULLY"' in flux
     # target_service is a tag (exists pre-pivot); system_status is a field
@@ -96,8 +98,20 @@ class _Table:
 
 
 def test_rows_from_tables_drops_flux_internals_and_renames_time():
-    tables = [_Table(_Record(result="_result", table=0, _start=1, _stop=2, _measurement="m",
-                             _time=NOW, service_name="order-api", active_replica_count=4))]
+    tables = [
+        _Table(
+            _Record(
+                result="_result",
+                table=0,
+                _start=1,
+                _stop=2,
+                _measurement="m",
+                _time=NOW,
+                service_name="order-api",
+                active_replica_count=4,
+            )
+        )
+    ]
     assert rows_from_tables(tables) == [
         {"time": NOW, "service_name": "order-api", "active_replica_count": 4}
     ]
@@ -128,7 +142,7 @@ def test_influx_repository_maps_rows_to_models_and_writes_controls():
 
     replicas = asyncio.run(scenario())
     assert replicas[0].active_replica_count == 4
-    (bucket, line), = written
+    ((bucket, line),) = written
     assert bucket == "events"
     assert line.startswith("operator_controls alpha=0.4,auto_scaling=true ")
 
@@ -159,7 +173,10 @@ def test_merge_defaults_when_nothing_stored():
 
 def test_merge_takes_newest_value_per_field_regardless_of_row_order():
     older, newer = NOW.replace(hour=10), NOW.replace(hour=11)
-    rows = [ControlsRow(time=newer, alpha=0.7), ControlsRow(time=older, alpha=0.2, auto_scaling=False)]
+    rows = [
+        ControlsRow(time=newer, alpha=0.7),
+        ControlsRow(time=older, alpha=0.2, auto_scaling=False),
+    ]
     merged = merge_controls(rows, now=NOW)
     assert (merged.alpha, merged.auto_scaling, merged.updated_at) == (0.7, False, newer)
 

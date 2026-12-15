@@ -7,7 +7,8 @@ tested separately, as pure functions, in test_api_repository.py.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -31,7 +32,7 @@ from common.constants import DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
 from common.settings import ApiSettings
 
 KEY = "test-api-key"
-T0 = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
 
 
 class FakeRepository:
@@ -79,8 +80,12 @@ def _settings(api_key: str = KEY) -> ApiSettings:
     # model_construct skips validation, so a test can build the empty-key
     # config that ApiSettings() itself rejects.
     return ApiSettings.model_construct(
-        influx_url="http://unused", influx_token=SecretStr("unused"), influx_org="o",
-        raw_bucket="raw", events_bucket="events", api_key=SecretStr(api_key),
+        influx_url="http://unused",
+        influx_token=SecretStr("unused"),
+        influx_org="o",
+        raw_bucket="raw",
+        events_bucket="events",
+        api_key=SecretStr(api_key),
     )
 
 
@@ -89,15 +94,33 @@ def repo() -> FakeRepository:
     return FakeRepository()
 
 
-def make_client(repo: FakeRepository, *, headers: dict[str, Any] | None = None,
-                api_key: str = KEY) -> TestClient:
-    app = create_app(_settings(api_key), repository=repo)
-    app.dependency_overrides[get_now] = lambda: T0
-    return TestClient(app, headers=headers)
+MakeClient = Callable[..., TestClient]
 
 
 @pytest.fixture
-def client(repo: FakeRepository) -> TestClient:
+def make_client() -> Iterator[MakeClient]:
+    """Build clients around an app with a fake repository and a fixed clock.
+
+    Every client is closed at teardown: an unclosed TestClient leaks anyio
+    streams, which surfaces later as a ResourceWarning in an unrelated test.
+    """
+    clients: list[TestClient] = []
+
+    def build(
+        repo: FakeRepository, *, headers: dict[str, Any] | None = None, api_key: str = KEY
+    ) -> TestClient:
+        app = create_app(_settings(api_key), repository=repo)
+        app.dependency_overrides[get_now] = lambda: T0
+        clients.append(TestClient(app, headers=headers))
+        return clients[-1]
+
+    yield build
+    for c in clients:
+        c.close()
+
+
+@pytest.fixture
+def client(repo: FakeRepository, make_client: MakeClient) -> TestClient:
     return make_client(repo, headers={API_KEY_HEADER: KEY})
 
 
@@ -110,7 +133,7 @@ def test_health_reports_healthy(client):
     assert response.json() == {"status": "healthy", "services": {"influxdb": "up"}}
 
 
-def test_health_is_503_when_degraded(repo):
+def test_health_is_503_when_degraded(repo, make_client):
     repo.healthy = False
     response = make_client(repo).get("/api/v1/health")
     # 503, not 200: probes and load balancers only look at the status code.
@@ -118,7 +141,7 @@ def test_health_is_503_when_degraded(repo):
     assert response.json() == {"status": "degraded", "services": {"influxdb": "down"}}
 
 
-def test_health_does_not_require_api_key(repo):
+def test_health_does_not_require_api_key(repo, make_client):
     assert make_client(repo).get("/api/v1/health").status_code == 200
 
 
@@ -126,10 +149,16 @@ def test_health_does_not_require_api_key(repo):
 # Data endpoints
 # --------------------------------------------------------------------------
 def test_telemetry_returns_repository_rows(client, repo):
-    repo.telemetry_rows = [TelemetryPoint(
-        time=T0, service_name="auth-service", cpu_percentage=42.0, ram_percentage=55.0,
-        requests_per_second=120.0, current_replicas=2,
-    )]
+    repo.telemetry_rows = [
+        TelemetryPoint(
+            time=T0,
+            service_name="auth-service",
+            cpu_percentage=42.0,
+            ram_percentage=55.0,
+            requests_per_second=120.0,
+            current_replicas=2,
+        )
+    ]
     body = client.get("/api/v1/telemetry").json()
     assert body[0]["service_name"] == "auth-service"
     assert body[0]["cpu_percentage"] == 42.0
@@ -137,7 +166,9 @@ def test_telemetry_returns_repository_rows(client, repo):
 
 
 def test_telemetry_passes_service_and_window(client, repo):
-    response = client.get("/api/v1/telemetry", params={"service": "order-api", "window_minutes": 30})
+    response = client.get(
+        "/api/v1/telemetry", params={"service": "order-api", "window_minutes": 30}
+    )
     assert response.status_code == 200
     assert repo.calls == [("telemetry", (ServiceName("order-api"), 30))]
 
@@ -150,18 +181,32 @@ def test_endpoints_return_empty_list_when_no_data(client, path):
 
 
 def test_forecasts_returns_latest_per_service(client, repo):
-    repo.forecast_rows = [ForecastPoint(time=T0, service_name="order-api", cpu_forecast=88.5,
-                                        cpu_confidence=0.91, horizon_seconds=900.0)]
+    repo.forecast_rows = [
+        ForecastPoint(
+            time=T0,
+            service_name="order-api",
+            cpu_forecast=88.5,
+            cpu_confidence=0.91,
+            horizon_seconds=900.0,
+        )
+    ]
     body = client.get("/api/v1/forecasts", params={"service": "order-api"}).json()
     assert body[0]["cpu_forecast"] == 88.5
     assert repo.calls == [("forecasts", ServiceName("order-api"))]
 
 
 def test_replicas_returns_latest_per_service(client, repo):
-    repo.replica_rows = [ReplicaState(time=T0, service_name="payment-gateway", active_replica_count=5)]
+    repo.replica_rows = [
+        ReplicaState(time=T0, service_name="payment-gateway", active_replica_count=5)
+    ]
     body = client.get("/api/v1/replicas").json()
-    assert body == [{"time": "2026-07-19T12:00:00Z", "service_name": "payment-gateway",
-                     "active_replica_count": 5}]
+    assert body == [
+        {
+            "time": "2026-07-19T12:00:00Z",
+            "service_name": "payment-gateway",
+            "active_replica_count": 5,
+        }
+    ]
 
 
 def test_events_defaults(client, repo):
@@ -171,19 +216,36 @@ def test_events_defaults(client, repo):
 
 
 def test_events_passes_filters_and_pagination(client, repo):
-    repo.event_rows = [ScalingEvent(
-        time=T0, event_id="evt_1234_scale_out", target_service="order-api",
-        scaling_action="SCALE_OUT", trigger_timestamp=T0.isoformat(),
-        predicted_breach_time=T0.isoformat(), metric_context="RPS projected at 950",
-        replicas_before=2, replicas_after=5, system_status="EXECUTED_SUCCESSFULLY",
-    )]
-    response = client.get("/api/v1/events", params={
-        "service": "order-api", "status": "EXECUTED_SUCCESSFULLY", "limit": 10, "offset": 20,
-    })
+    repo.event_rows = [
+        ScalingEvent(
+            time=T0,
+            event_id="evt_1234_scale_out",
+            target_service="order-api",
+            scaling_action="SCALE_OUT",
+            trigger_timestamp=T0.isoformat(),
+            predicted_breach_time=T0.isoformat(),
+            metric_context="RPS projected at 950",
+            replicas_before=2,
+            replicas_after=5,
+            system_status="EXECUTED_SUCCESSFULLY",
+        )
+    ]
+    response = client.get(
+        "/api/v1/events",
+        params={
+            "service": "order-api",
+            "status": "EXECUTED_SUCCESSFULLY",
+            "limit": 10,
+            "offset": 20,
+        },
+    )
     assert response.json()[0]["event_id"] == "evt_1234_scale_out"
-    (_, query), = repo.calls
+    ((_, query),) = repo.calls
     assert (query.service, query.status, query.limit, query.offset) == (
-        "order-api", "EXECUTED_SUCCESSFULLY", 10, 20,
+        "order-api",
+        "EXECUTED_SUCCESSFULLY",
+        10,
+        20,
     )
 
 
@@ -210,7 +272,7 @@ def test_invalid_query_params_are_422_and_never_reach_the_repository(client, rep
     assert repo.calls == []
 
 
-def test_openapi_documents_allowed_services():
+def test_openapi_documents_allowed_services(make_client):
     schema = make_client(FakeRepository()).get("/openapi.json").json()
     service_enum = schema["components"]["schemas"]["ServiceName"]["enum"]
     assert set(service_enum) == {"auth-service", "payment-gateway", "order-api"}
@@ -221,13 +283,19 @@ def test_openapi_documents_allowed_services():
 # --------------------------------------------------------------------------
 def test_get_controls_returns_defaults_when_none_written(client):
     body = client.get("/api/v1/controls").json()
-    assert body == {"alpha": DEFAULT_ALPHA, "auto_scaling": DEFAULT_AUTO_SCALING,
-                    "updated_at": "2026-07-19T12:00:00Z"}
+    assert body == {
+        "alpha": DEFAULT_ALPHA,
+        "auto_scaling": DEFAULT_AUTO_SCALING,
+        "updated_at": "2026-07-19T12:00:00Z",
+    }
 
 
 def test_get_controls_merges_fields_written_at_different_times(client, repo):
     older, newer = T0, T0.replace(minute=30)
-    repo.controls = [ControlsRow(time=newer, alpha=0.7), ControlsRow(time=older, auto_scaling=False)]
+    repo.controls = [
+        ControlsRow(time=newer, alpha=0.7),
+        ControlsRow(time=older, auto_scaling=False),
+    ]
     body = client.get("/api/v1/controls").json()
     assert body["alpha"] == 0.7
     assert body["auto_scaling"] is False
@@ -237,7 +305,11 @@ def test_get_controls_merges_fields_written_at_different_times(client, repo):
 def test_put_controls_writes_both_fields_and_echoes_them(client, repo):
     response = client.put("/api/v1/controls", json={"alpha": 0.5, "auto_scaling": False})
     assert response.status_code == 200
-    assert response.json() == {"alpha": 0.5, "auto_scaling": False, "updated_at": "2026-07-19T12:00:00Z"}
+    assert response.json() == {
+        "alpha": 0.5,
+        "auto_scaling": False,
+        "updated_at": "2026-07-19T12:00:00Z",
+    }
     assert repo.written == [OperatorControls(alpha=0.5, auto_scaling=False, updated_at=T0)]
 
 
@@ -268,30 +340,30 @@ def _call(c: TestClient, method: str, path: str):
 
 @pytest.mark.parametrize(("method", "path"), PROTECTED)
 @pytest.mark.parametrize("headers", [None, {API_KEY_HEADER: "not-the-real-key"}])
-def test_protected_endpoints_reject_missing_or_wrong_key(repo, method, path, headers):
+def test_protected_endpoints_reject_missing_or_wrong_key(repo, make_client, method, path, headers):
     assert _call(make_client(repo, headers=headers), method, path).status_code == 401
     assert repo.calls == [] and repo.written == []
 
 
-def test_non_ascii_api_key_is_rejected_not_a_server_error(repo):
+def test_non_ascii_api_key_is_rejected_not_a_server_error(repo, make_client):
     # Regression: secrets.compare_digest raises TypeError on non-ASCII str,
     # which turned this header into a 500.
     c = make_client(repo, headers={API_KEY_HEADER: "caf\xe9".encode("latin-1")})
     assert c.get("/api/v1/controls").status_code == 401
 
 
-def test_protected_endpoints_fail_closed_without_a_configured_key(repo):
+def test_protected_endpoints_fail_closed_without_a_configured_key(repo, make_client):
     c = make_client(repo, headers={API_KEY_HEADER: ""}, api_key="")
     assert c.get("/api/v1/controls").status_code == 503
 
 
-def test_app_refuses_to_start_without_an_api_key(repo):
+def test_app_refuses_to_start_without_an_api_key(repo, make_client):
     # Entering the client runs the lifespan.
     with pytest.raises(RuntimeError, match="API_KEY is not set"), make_client(repo, api_key=""):
         pass
 
 
-def test_lifespan_closes_the_repository_on_shutdown(repo):
+def test_lifespan_closes_the_repository_on_shutdown(repo, make_client):
     with make_client(repo):
         assert not repo.closed
     assert repo.closed

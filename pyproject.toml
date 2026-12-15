@@ -1,0 +1,83 @@
+# Tooling configuration only. Services are deployed as containers (each
+# with its own requirements.txt), not installed as a Python package.
+
+[tool.ruff]
+target-version = "py311"  # the runtime in every Dockerfile
+line-length = 100
+extend-exclude = [".venv"]
+# The service source roots, as laid out in /srv inside each container.
+src = [".", "daemon", "api"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",   # pycodestyle, pyflakes
+    "I",             # import order
+    "B",             # bugbear: likely bugs
+    "UP",            # pyupgrade: modern syntax for the target version
+    "SIM", "C4", "PIE", "RUF",
+    "ASYNC",         # blocking calls inside async code
+    "BLE",           # blind `except Exception` must be justified (noqa)
+    "S",             # bandit: security
+    "PT",            # pytest style
+]
+ignore = [
+    "E501",          # line length is the formatter's job; long URLs/strings are fine
+    "PT018",         # composite asserts are readable in these tests
+    "RUF001", "RUF002", "RUF003",  # R², en dashes, × are intentional
+    "S104",          # services bind 0.0.0.0 inside their containers by design
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]  # asserts and fake credentials
+
+[tool.ruff.lint.isort]
+known-first-party = ["common", "autoscaler", "aegis_api"]
+known-local-folder = ["predictor", "api_main", "streamer_main"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency-injection markers are designed to be called in defaults.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Security"]
+
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = ["$MYPY_CONFIG_FILE_DIR", "$MYPY_CONFIG_FILE_DIR/daemon", "$MYPY_CONFIG_FILE_DIR/api"]
+files = ["common", "daemon/autoscaler", "daemon/predictor.py", "api/aegis_api", "api/main.py", "streamer/main.py", "app/ui.py"]
+explicit_package_bases = true
+plugins = ["pydantic.mypy"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_return_any = true
+strict_equality = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_reexport = true
+
+# Third-party packages that ship without type information.
+[[tool.mypy.overrides]]
+module = ["aiokafka.*", "influxdb_client.*", "sklearn.*", "plotly.*", "pandas.*"]
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    "error",  # a new warning in our code fails the build
+    # Third-party deprecations we can't fix here:
+    "ignore:datetime.datetime.utcfromtimestamp:DeprecationWarning:influxdb_client",
+    "ignore:Please use `import python_multipart`:PendingDeprecationWarning",
+    # starlette 0.37 (pinned via fastapi 0.111): TestClient.__enter__ opens two
+    # anyio memory streams that __exit__ never closes. Fixed upstream in later
+    # starlette; drop this line when fastapi is upgraded.
+    "ignore:Exception ignored in. <function MemoryObjectReceiveStream.__del__:pytest.PytestUnraisableExceptionWarning",
+    # Same old starlette, newer anyio (a transitive, unpinned dependency):
+    # starlette.testclient still uses an alias that anyio now deprecates.
+    "ignore:The anyio.abc.BlockingPortal alias is deprecated:DeprecationWarning",
+]

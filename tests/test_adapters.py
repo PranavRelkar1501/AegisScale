@@ -7,7 +7,7 @@ dashboard, which query the same buckets, so they are pinned here.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -39,8 +39,10 @@ def test_parse_reading_builds_typed_domain_data():
     assert reading == TelemetryReading(
         service="order-api",
         sample=Sample(
-            ts=datetime(2026, 12, 15, 12, 0, 0, 250_000, tzinfo=timezone.utc).timestamp(),
-            cpu=41.5, ram=60.0, rps=512.0,
+            ts=datetime(2026, 12, 15, 12, 0, 0, 250_000, tzinfo=UTC).timestamp(),
+            cpu=41.5,
+            ram=60.0,
+            rps=512.0,
         ),
         current_replicas=4,
     )
@@ -98,38 +100,55 @@ def test_reading_point_line_protocol():
     assert reading is not None
     line = reading_point(reading).to_line_protocol()
     assert line.startswith("telemetry,service_name=order-api ")
-    for field in ("cpu_percentage=41.5", "ram_percentage=60",
-                  "requests_per_second=512", "current_replicas=4i"):
+    for field in (
+        "cpu_percentage=41.5",
+        "ram_percentage=60",
+        "requests_per_second=512",
+        "current_replicas=4i",
+    ):
         assert field in line
     assert line.endswith(" 1797336000250")  # epoch ms, no float rounding loss
 
 
 def test_forecast_point_has_a_value_and_confidence_per_metric():
-    forecast = Forecast(metric="cpu", current_value=50, predicted_value=91.0,
-                        confidence=0.88, slope_per_s=0.1)
-    line = forecast_point("order-api", {"cpu": forecast}, horizon_s=900,
-                          at=datetime(2026, 12, 15, tzinfo=timezone.utc)).to_line_protocol()
+    forecast = Forecast(
+        metric="cpu", current_value=50, predicted_value=91.0, confidence=0.88, slope_per_s=0.1
+    )
+    line = forecast_point(
+        "order-api", {"cpu": forecast}, horizon_s=900, at=datetime(2026, 12, 15, tzinfo=UTC)
+    ).to_line_protocol()
     assert line.startswith("forecast,service_name=order-api ")
     assert "cpu_forecast=91" in line and "cpu_confidence=0.88" in line
     assert "horizon_seconds=900" in line
 
 
 def test_event_point_fields_match_what_api_and_dashboard_read():
-    at = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+    at = datetime(2026, 12, 15, 12, tzinfo=UTC)
     event = ScalingEvent(
-        event_id="evt_0123456789ab_scale_out", service="order-api", action=Action.SCALE_OUT,
-        status=STATUS_PENDING_SCALE_OUT, trigger_ts=at, predicted_breach_time=at,
-        metric_context="RPS projected", replicas_before=2, replicas_after=5,
+        event_id="evt_0123456789ab_scale_out",
+        service="order-api",
+        action=Action.SCALE_OUT,
+        status=STATUS_PENDING_SCALE_OUT,
+        trigger_ts=at,
+        predicted_breach_time=at,
+        metric_context="RPS projected",
+        replicas_before=2,
+        replicas_after=5,
     )
     line = event_point(event).to_line_protocol()
     assert line.startswith("scaling_event,scaling_action=SCALE_OUT,target_service=order-api ")
-    for field in ('event_id="evt_0123456789ab_scale_out"', 'system_status="PENDING_MOCK_SCALE_OUT"',
-                  "replicas_before=2i", "replicas_after=5i", 'metric_context="RPS projected"'):
+    for field in (
+        'event_id="evt_0123456789ab_scale_out"',
+        'system_status="PENDING_MOCK_SCALE_OUT"',
+        "replicas_before=2i",
+        "replicas_after=5i",
+        'metric_context="RPS projected"',
+    ):
         assert field in line
 
 
 def test_controls_updates_parse_pivoted_rows_with_missing_fields():
-    t = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    t = datetime(2026, 12, 15, tzinfo=UTC)
 
     class _Record:
         def __init__(self, **values: Any) -> None:
@@ -139,7 +158,7 @@ def test_controls_updates_parse_pivoted_rows_with_missing_fields():
             return t
 
     class _Table:
-        records = [_Record(alpha=0.4, auto_scaling=None), _Record(alpha=None, auto_scaling=True)]
+        records = (_Record(alpha=0.4, auto_scaling=None), _Record(alpha=None, auto_scaling=True))
 
     updates = controls_updates([_Table()])
     assert [(u.alpha, u.auto_scaling) for u in updates] == [(0.4, None), (None, True)]
@@ -164,8 +183,8 @@ def test_influx_store_routes_records_to_the_right_buckets():
 
     async def scenario() -> None:
         await store.write_reading(reading)
-        await store.write_forecasts("order-api", {}, horizon_s=900, at=datetime.now(timezone.utc))
-        await store.write_replica_state({"order-api": 3}, datetime.now(timezone.utc))
+        await store.write_forecasts("order-api", {}, horizon_s=900, at=datetime.now(UTC))
+        await store.write_replica_state({"order-api": 3}, datetime.now(UTC))
 
     asyncio.run(scenario())
     # Empty forecasts are skipped rather than written as a field-less point.

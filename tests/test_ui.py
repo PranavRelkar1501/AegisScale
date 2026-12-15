@@ -6,16 +6,15 @@ InfluxDBClient is replaced with an in-memory fake, so no database is needed.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
 
 import pandas as pd
 import pytest
 import streamlit as st
-from streamlit.testing.v1 import AppTest
-
 from conftest import REPO_ROOT
+from streamlit.testing.v1 import AppTest
 
 UI_SCRIPT = str(REPO_ROOT / "app" / "ui.py")
 
@@ -32,22 +31,20 @@ class _FakeInflux:
         self.writes: list[Any] = []
 
     # InfluxDBClient(url=..., token=..., ...) -> this instance
-    def __call__(self, *args: Any, **kwargs: Any) -> "_FakeInflux":
+    def __call__(self, *args: Any, **kwargs: Any) -> _FakeInflux:
         return self
 
-    def query_api(self) -> "_FakeInflux":
+    def query_api(self) -> _FakeInflux:
         return self
 
-    def write_api(self, *args: Any, **kwargs: Any) -> "_FakeInflux":
+    def write_api(self, *args: Any, **kwargs: Any) -> _FakeInflux:
         return self
 
     def query_data_frame(self, flux: str) -> pd.DataFrame:
         if "operator_controls" in flux and self.stored is not None:
             if isinstance(self.stored, list):
                 return pd.DataFrame(self.stored)
-            return pd.DataFrame(
-                [{"_time": datetime(2026, 12, 1, tzinfo=timezone.utc), **self.stored}]
-            )
+            return pd.DataFrame([{"_time": datetime(2026, 12, 1, tzinfo=UTC), **self.stored}])
         return pd.DataFrame()
 
     def write(self, *, bucket: str, record: Any) -> None:
@@ -123,10 +120,8 @@ def test_widgets_merge_fields_written_at_different_times():
     # After per-field writes, last() |> pivot() returns one row per field.
     fake = _FakeInflux(
         stored=[
-            {"_time": datetime(2026, 12, 1, 10, tzinfo=timezone.utc),
-             "alpha": None, "auto_scaling": False},
-            {"_time": datetime(2026, 12, 1, 11, tzinfo=timezone.utc),
-             "alpha": 0.55, "auto_scaling": None},
+            {"_time": datetime(2026, 12, 1, 10, tzinfo=UTC), "alpha": None, "auto_scaling": False},
+            {"_time": datetime(2026, 12, 1, 11, tzinfo=UTC), "alpha": 0.55, "auto_scaling": None},
         ]
     )
     at = _run(fake)
@@ -147,8 +142,13 @@ def test_dashboard_logs_are_valid_json_even_with_quotes():
     assert len(logger.handlers) == 1
 
     record = logger.makeRecord(
-        "dashboard", logging.ERROR, __file__, 1,
-        'Flux query failed: unexpected token "}"\nat line 3', None, None,
+        "dashboard",
+        logging.ERROR,
+        __file__,
+        1,
+        'Flux query failed: unexpected token "}"\nat line 3',
+        None,
+        None,
     )
     parsed = json.loads(logger.handlers[0].format(record))
     assert parsed["message"] == 'Flux query failed: unexpected token "}"\nat line 3'

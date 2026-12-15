@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from common.constants import STATUS_EXECUTED, STATUS_PENDING_SCALE_OUT
@@ -46,7 +46,7 @@ class EngineConfig:
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class PredictorDaemon:
@@ -89,7 +89,7 @@ class PredictorDaemon:
         """Pull the latest operator knob values; keep the old ones on failure."""
         try:
             updates = await self.store.read_controls()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("Failed reading operator controls; keeping previous values")
             return
         for update in updates:
@@ -99,9 +99,7 @@ class PredictorDaemon:
     async def prediction_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                await asyncio.wait_for(
-                    self._stop.wait(), timeout=self.config.prediction_interval_s
-                )
+                await asyncio.wait_for(self._stop.wait(), timeout=self.config.prediction_interval_s)
                 break
             except TimeoutError:
                 pass
@@ -160,7 +158,9 @@ class PredictorDaemon:
             if scale_in is not None:
                 logger.info(
                     "Scale-in %s: %d -> %d replicas after quiet period",
-                    service, scale_in[0], scale_in[1],
+                    service,
+                    scale_in[0],
+                    scale_in[1],
                 )
 
     # ------------------------------------------------------------- actuation
@@ -195,7 +195,12 @@ class PredictorDaemon:
         )
         logger.info(
             "Predictive alert %s: service=%s %s replicas %d->%d status=%s",
-            event.event_id, service, event.metric_context, before, after, event.status,
+            event.event_id,
+            service,
+            event.metric_context,
+            before,
+            after,
+            event.status,
         )
 
         if event.status == STATUS_PENDING_SCALE_OUT:
@@ -218,7 +223,7 @@ class PredictorDaemon:
         must not kill the loop that keeps forecasting for every service."""
         try:
             await write
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(message)
 
     def _spawn_background(self, coro: Coroutine[Any, Any, None], *, name: str) -> None:
@@ -257,9 +262,7 @@ class PredictorDaemon:
         ]
         stop_waiter = asyncio.create_task(self._stop.wait(), name="stop")
         try:
-            done, _ = await asyncio.wait(
-                {*tasks, stop_waiter}, return_when=asyncio.FIRST_COMPLETED
-            )
+            done, _ = await asyncio.wait({*tasks, stop_waiter}, return_when=asyncio.FIRST_COMPLETED)
             # Re-raise a crashed loop so the process exits non-zero and
             # `restart: unless-stopped` brings the daemon back.
             for task in done:

@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 import pytest
 
-from autoscaler.domain import Action, ControlsUpdate, Forecast, OperatorControls, Sample, new_event_id
+from autoscaler.domain import (
+    Action,
+    ControlsUpdate,
+    Forecast,
+    OperatorControls,
+    Sample,
+    new_event_id,
+)
 from autoscaler.forecasting import (
     DEFAULT_CONFIDENCE_GATE,
     FORECAST_HORIZON_S,
@@ -92,7 +99,10 @@ def test_fit_forecast_noise_scores_low_confidence():
 # --------------------------------------------------------------------------
 def _cpu(current: float, slope: float) -> Forecast:
     return Forecast(
-        metric="cpu", current_value=current, predicted_value=current, confidence=1.0,
+        metric="cpu",
+        current_value=current,
+        predicted_value=current,
+        confidence=1.0,
         slope_per_s=slope,
     )
 
@@ -126,9 +136,9 @@ def test_sliding_window_trims_samples_outside_horizon():
 # Operator controls
 # --------------------------------------------------------------------------
 def test_controls_merge_per_field_and_keep_newest_time():
-    newer = datetime(2026, 12, 1, 11, tzinfo=timezone.utc)
-    older = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
-    controls = OperatorControls(updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    newer = datetime(2026, 12, 1, 11, tzinfo=UTC)
+    older = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    controls = OperatorControls(updated_at=datetime(2026, 1, 1, tzinfo=UTC))
     # Newest first: updated_at must still end up as the max.
     controls.apply(ControlsUpdate(at=newer, alpha=0.6))
     controls.apply(ControlsUpdate(at=older, auto_scaling=False))

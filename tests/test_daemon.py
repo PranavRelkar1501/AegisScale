@@ -78,8 +78,9 @@ class MemoryStore:
     async def write_reading(self, reading: TelemetryReading) -> None:
         self.readings.append(reading)
 
-    async def write_forecasts(self, service: str, forecasts: Mapping[Metric, Forecast],
-                              *, horizon_s: float, at: datetime) -> None:
+    async def write_forecasts(
+        self, service: str, forecasts: Mapping[Metric, Forecast], *, horizon_s: float, at: datetime
+    ) -> None:
         self.forecasts.append((service, dict(forecasts)))
 
     async def write_event(self, event: ScalingEvent) -> None:
@@ -116,8 +117,9 @@ def make_daemon(source: Any = None, store: Any = None, **config: Any) -> Predict
 
 
 def rps_breach() -> Forecast:
-    return Forecast(metric="rps", current_value=600.0, predicted_value=1400.0,
-                    confidence=0.97, slope_per_s=1.0)
+    return Forecast(
+        metric="rps", current_value=600.0, predicted_value=1400.0, confidence=0.97, slope_per_s=1.0
+    )
 
 
 # --------------------------------------------------------------------------
@@ -211,8 +213,9 @@ def test_manual_mode_logs_without_scaling_or_confirming():
 # --------------------------------------------------------------------------
 # End to end through the engine (fakes at the edges only)
 # --------------------------------------------------------------------------
-def _ramp(service: str, *, n: int = 30, cpu0: float = 40.0, cpu_slope: float = 1.0,
-          ram: float = 50.0) -> list[TelemetryReading]:
+def _ramp(
+    service: str, *, n: int = 30, cpu0: float = 40.0, cpu_slope: float = 1.0, ram: float = 50.0
+) -> list[TelemetryReading]:
     return [
         TelemetryReading(
             service=service,
@@ -262,9 +265,11 @@ def test_cooldown_suppresses_a_second_alert_for_the_same_service():
 def test_memory_leak_alerts_without_scaling():
     store = MemoryStore()
     readings = [
-        TelemetryReading(service="auth-service",
-                         sample=Sample(ts=1_000.0 + t, cpu=30.0 + 0.001 * t, ram=60.0 + 0.5 * t, rps=100.0),
-                         current_replicas=2)
+        TelemetryReading(
+            service="auth-service",
+            sample=Sample(ts=1_000.0 + t, cpu=30.0 + 0.001 * t, ram=60.0 + 0.5 * t, rps=100.0),
+            current_replicas=2,
+        )
         for t in range(30)
     ]
 

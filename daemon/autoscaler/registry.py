@@ -32,7 +32,7 @@ class ReplicaRegistry:
         self.limits = limits
         self._clock = clock
         self._lock = asyncio.Lock()
-        self._counts = {svc: limits.min_replicas for svc in services}
+        self._counts = dict.fromkeys(services, limits.min_replicas)
         self._last_change = {svc: float("-inf") for svc in self._counts}
 
     async def scale_out(self, service: str) -> tuple[int, int]:

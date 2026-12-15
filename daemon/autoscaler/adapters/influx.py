@@ -135,9 +135,7 @@ class InfluxStore:
         await self._write(self._events_bucket, points)
 
     async def read_controls(self) -> list[ControlsUpdate]:
-        tables = await asyncio.to_thread(
-            self._query_api.query, controls_flux(self._events_bucket)
-        )
+        tables = await asyncio.to_thread(self._query_api.query, controls_flux(self._events_bucket))
         return controls_updates(tables)
 
     async def ensure_bucket(self, name: str) -> None:

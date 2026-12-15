@@ -54,6 +54,11 @@ async def get_events(
 ) -> list[ScalingEvent]:
     """Scaling events, newest first, paginated."""
     return await repo.events(
-        EventQuery(service=service, status=status, window_minutes=window_minutes,
-                   limit=limit, offset=offset)
+        EventQuery(
+            service=service,
+            status=status,
+            window_minutes=window_minutes,
+            limit=limit,
+            offset=offset,
+        )
     )

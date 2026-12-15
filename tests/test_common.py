@@ -18,8 +18,9 @@ LOGGER = logging.getLogger("test-common")
 class _Flaky:
     """Fails ``failures`` times with ``exc``, then returns "connected"."""
 
-    def __init__(self, failures: int, exc: BaseException = ConnectionError("down")) -> None:
-        self.failures, self.exc, self.calls = failures, exc, 0
+    def __init__(self, failures: int, exc: BaseException | None = None) -> None:
+        self.failures, self.calls = failures, 0
+        self.exc = exc if exc is not None else ConnectionError("down")
 
     async def __call__(self) -> str:
         self.calls += 1
@@ -79,9 +80,10 @@ def test_json_log_formatter_escapes_quotes_and_newlines():
 
 def test_shared_constants_are_wired_into_every_service():
     # The point of common/: one source of truth, not four copies.
+    from aegis_api.schemas import EventStatus, ServiceName
+
     import predictor
     import streamer_main
-    from aegis_api.schemas import EventStatus, ServiceName
 
     assert predictor.SERVICES == SERVICES
     assert tuple(p.name for p in streamer_main.SERVICES) == SERVICES

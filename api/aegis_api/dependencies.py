@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated, cast
 
 from fastapi import Depends, Request
@@ -16,7 +16,7 @@ def get_repository(request: Request) -> Repository:
 
 def get_now() -> datetime:
     """The request's clock; injectable so timestamps are deterministic in tests."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 RepositoryDep = Annotated[Repository, Depends(get_repository)]

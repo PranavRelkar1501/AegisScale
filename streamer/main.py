@@ -15,17 +15,19 @@ Anomaly schedule:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import random
 import signal
 import time
+from collections.abc import Awaitable
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Final, Awaitable
+from datetime import UTC, datetime
+from typing import Any, Final
 
-from aiokafka import AIOKafkaProducer  # type: ignore[import]
-from aiokafka.errors import KafkaError  # type: ignore[import]
+from aiokafka import AIOKafkaProducer
+from aiokafka.errors import KafkaError
 
 from common.constants import SERVICES as SERVICE_NAMES
 from common.logs import configure_logging
@@ -40,11 +42,11 @@ KAFKA_BOOTSTRAP: Final[str] = settings.kafka_bootstrap_servers
 TELEMETRY_TOPIC: Final[str] = settings.telemetry_topic
 TICK_INTERVAL_S: Final[float] = 1.0
 
-FLASH_SALE_PERIOD_S: Final[float] = 300.0   # every 5 minutes
+FLASH_SALE_PERIOD_S: Final[float] = 300.0  # every 5 minutes
 FLASH_SALE_DURATION_S: Final[float] = 60.0
 FLASH_SALE_PEAK_RPS: Final[float] = 1200.0
 FLASH_SALE_PEAK_CPU: Final[float] = 92.0
-FLASH_SALE_EXP_K: Final[float] = 4.0        # steepness of the exponential ramp
+FLASH_SALE_EXP_K: Final[float] = 4.0  # steepness of the exponential ramp
 
 MEMORY_LEAK_PERIOD_S: Final[float] = 420.0  # every 7 minutes
 MEMORY_LEAK_CEILING: Final[float] = 95.0
@@ -113,7 +115,7 @@ def sample_metrics(profile: ServiceProfile, elapsed_s: float) -> dict[str, float
 
 def build_payload(profile: ServiceProfile, elapsed_s: float) -> dict[str, Any]:
     return {
-        "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "service_name": profile.name,
         "metrics": sample_metrics(profile, elapsed_s),
         "current_replicas": profile.replicas,
@@ -174,7 +176,7 @@ async def stream_forever(stop_event: asyncio.Event) -> None:
                 # Explicitly annotate the list as Awaitable[Any] to help type
                 # checkers reason about the heterogeneous coroutine return type.
                 coros: list[Awaitable[Any]] = [
-                    producer.send_and_wait(  # type: ignore[misc]
+                    producer.send_and_wait(
                         TELEMETRY_TOPIC, value=payload, key=payload["service_name"]
                     )
                     for payload in payloads
@@ -194,10 +196,8 @@ async def stream_forever(stop_event: asyncio.Event) -> None:
             # Sleep to the next absolute tick boundary to avoid drift.
             next_deadline = start_monotonic + tick * TICK_INTERVAL_S
             sleep_for = max(0.0, next_deadline - time.monotonic())
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=sleep_for)
-            except asyncio.TimeoutError:
-                pass
     finally:
         await producer.stop()
         logger.info("Producer stopped cleanly")

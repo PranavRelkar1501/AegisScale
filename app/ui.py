@@ -15,7 +15,7 @@ data refreshes stream in the background without full-page reruns.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Final
 
 import pandas as pd
@@ -48,9 +48,9 @@ EVENTS_BUCKET: Final[str] = settings.events_bucket
 # Validated dark-surface categorical palette (fixed slot order, never cycled)
 # plus the reserved status yellow for scale-out flashes.
 SERIES_COLORS: Final[dict[str, str]] = {
-    "auth-service": "#3987e5",     # blue  — slot 1
+    "auth-service": "#3987e5",  # blue  — slot 1
     "payment-gateway": "#199e70",  # aqua  — slot 2
-    "order-api": "#c98500",        # yellow — slot 3
+    "order-api": "#c98500",  # yellow — slot 3
 }
 FLASH_WARNING: Final[str] = "#fab219"
 
@@ -90,7 +90,7 @@ def query_frame(flux: str) -> pd.DataFrame:
     """Run a Flux query and normalize the result into one DataFrame."""
     try:
         result = influx_client().query_api().query_data_frame(flux)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("Flux query failed")
         return pd.DataFrame()
     if isinstance(result, list):
@@ -180,7 +180,7 @@ def write_operator_controls(
     Writing both on every change let a stale tab revert a value that was
     changed elsewhere (e.g. moving alpha also re-wrote an old auto_scaling).
     """
-    point = Point("operator_controls").time(datetime.now(timezone.utc), WritePrecision.MS)
+    point = Point("operator_controls").time(datetime.now(UTC), WritePrecision.MS)
     if alpha is not None:
         point = point.field("alpha", float(alpha))
     if auto_scaling is not None:
@@ -190,7 +190,7 @@ def write_operator_controls(
             bucket=EVENTS_BUCKET, record=point
         )
         logger.info("Operator controls updated: alpha=%s auto_scaling=%s", alpha, auto_scaling)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.exception("Failed writing operator controls")
 
 
@@ -202,11 +202,7 @@ def build_postmortem(row: pd.Series) -> str:
     context = str(row.get("metric_context", ""))
     before = row.get("replicas_before", "?")
     after = row.get("replicas_after", "?")
-    added = (
-        int(after) - int(before)
-        if pd.notna(before) and pd.notna(after)
-        else 0
-    )
+    added = int(after) - int(before) if pd.notna(before) and pd.notna(after) else 0
     if "RPS" in context:
         return (
             f"Identified cyclical spike profile on **{service}** matching historical "
@@ -273,6 +269,7 @@ st.caption(
     f"Forecast horizon: T+{FORECAST_HORIZON_MIN} minutes."
 )
 
+
 def _on_alpha_change() -> None:
     """Persist alpha, only ever in response to an operator moving the slider."""
     write_operator_controls(alpha=st.session_state["alpha"])
@@ -294,18 +291,20 @@ with st.sidebar:
     st.header("⚙️ System Knobs")
     alpha = st.slider(
         "Model Anomaly Sensitivity Alpha",
-        min_value=ALPHA_MIN, max_value=ALPHA_MAX, step=0.01,
+        min_value=ALPHA_MIN,
+        max_value=ALPHA_MAX,
+        step=0.01,
         key="alpha",
         on_change=_on_alpha_change,
         help="Higher alpha lowers the model-confidence gate the daemon requires "
-             "before raising a predictive scaling alert.",
+        "before raising a predictive scaling alert.",
     )
     auto_scaling = st.toggle(
         "Automated AI Scaling",
         key="auto_scaling",
         on_change=_on_auto_scaling_change,
         help="Off = Manual Intervention Override Mode: alerts are logged as "
-             "PENDING_MANUAL_APPROVAL and no replicas are mutated.",
+        "PENDING_MANUAL_APPROVAL and no replicas are mutated.",
     )
     mode_label = "🤖 Automated AI Scaling" if auto_scaling else "🧑‍🔧 Manual Intervention Override"
     st.info(f"Active mode: **{mode_label}**")
@@ -337,9 +336,11 @@ def realtime_panel() -> None:
         color = SERIES_COLORS[service]
         fig.add_trace(
             go.Scatter(
-                x=history["_time"], y=history[field],
-                mode="lines", name=service,
-                line=dict(color=color, width=2),
+                x=history["_time"],
+                y=history[field],
+                mode="lines",
+                name=service,
+                line={"color": color, "width": 2},
                 hovertemplate=f"{service}<br>%{{x|%H:%M:%S}} — %{{y:.1f}}<extra></extra>",
             )
         )
@@ -356,7 +357,7 @@ def realtime_panel() -> None:
                         y=[last_v, float(row.iloc[0][forecast_field])],
                         mode="lines",
                         name=f"{service} · AI forecast",
-                        line=dict(color=color, width=2, dash="dash"),
+                        line={"color": color, "width": 2, "dash": "dash"},
                         opacity=0.75,
                         hovertemplate=f"{service} forecast<br>%{{y:.1f}} @ T+15m<extra></extra>",
                     )
@@ -367,10 +368,10 @@ def realtime_panel() -> None:
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         height=420,
-        margin=dict(l=10, r=10, t=30, b=10),
+        margin={"l": 10, "r": 10, "t": 30, "b": 10},
         yaxis_title=y_title,
         xaxis_title=None,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02},
         hovermode="x unified",
     )
     fig.update_xaxes(gridcolor="#2c2c2a", zeroline=False)
@@ -397,7 +398,7 @@ def topology_panel() -> None:
         flashing = set(pending["target_service"].astype(str))
 
     columns = st.columns(len(SERVICES))
-    for column, service in zip(columns, SERVICES):
+    for column, service in zip(columns, SERVICES, strict=True):
         count = 2
         if not replicas.empty:
             row = replicas[replicas["service_name"] == service]
@@ -428,7 +429,9 @@ def rootcause_panel() -> None:
     st.subheader("View 3 · Root-Cause Summary Panel")
     events = scaling_events(window="-2h")
     if events.empty:
-        st.info("No anomalies recorded yet — the first scaling events usually appear within a minute of the streamer starting.")
+        st.info(
+            "No anomalies recorded yet — the first scaling events usually appear within a minute of the streamer starting."
+        )
         return
 
     # Show the terminal record per event id (EXECUTED supersedes PENDING).

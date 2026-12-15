@@ -6,22 +6,68 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+# A newer push to the same branch/PR supersedes a running pipeline.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  lint:
+    name: Lint & format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
+      - name: Install ruff (version pinned in requirements.txt)
+        run: pip install "$(grep '^ruff==' requirements.txt)"
+      - run: ruff check --output-format=github .
+      - run: ruff format --check .
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+  typecheck:
+    name: Type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: mypy  # files and strictness come from pyproject.toml
 
-      - name: Compile-check every service entrypoint
-        run: python -m py_compile common/*.py streamer/main.py daemon/predictor.py daemon/autoscaler/*.py daemon/autoscaler/adapters/*.py app/ui.py api/main.py api/aegis_api/*.py api/aegis_api/routers/*.py
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: pytest
 
-      - name: Run unit tests
-        run: pytest -v
+  images:
+    name: Build images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Compose refuses to start without the secrets; the template's
+      # placeholder values are enough to validate and build.
+      - run: cp .env.example .env
+      - name: Validate docker-compose.yml
+        run: docker compose config --quiet
+      - name: Build all service images
+        run: docker compose build
+      - name: Import every entrypoint inside its image
+        run: |
+          docker compose run --rm --no-deps streamer python -c "import main"
+          docker compose run --rm --no-deps daemon python -c "import predictor"
+          docker compose run --rm --no-deps api python -c "import main"
+          # Importing ui.py would execute the Streamlit page; check its deps instead.
+          docker compose run --rm --no-deps app python -c "import streamlit, plotly, pandas, common.settings"
