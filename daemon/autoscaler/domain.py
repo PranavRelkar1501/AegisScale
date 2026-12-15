@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
 
@@ -108,7 +108,7 @@ class ControlsUpdate:
 class OperatorControls:
     alpha: float = DEFAULT_ALPHA
     auto_scaling: bool = DEFAULT_AUTO_SCALING
-    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def apply(self, update: ControlsUpdate) -> None:
         """Merge one stored update field by field.

@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from common.constants import STATUS_EXECUTED, STATUS_PENDING_SCALE_OUT
@@ -46,7 +46,7 @@ class EngineConfig:
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class PredictorDaemon:
@@ -89,7 +89,7 @@ class PredictorDaemon:
         """Pull the latest operator knob values; keep the old ones on failure."""
         try:
             updates = await self.store.read_controls()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("Failed reading operator controls; keeping previous values")
             return
         for update in updates:
@@ -218,7 +218,7 @@ class PredictorDaemon:
         must not kill the loop that keeps forecasting for every service."""
         try:
             await write
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception(message)
 
     def _spawn_background(self, coro: Coroutine[Any, Any, None], *, name: str) -> None:

@@ -7,7 +7,8 @@ tested separately, as pure functions, in test_api_repository.py.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -31,7 +32,7 @@ from common.constants import DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
 from common.settings import ApiSettings
 
 KEY = "test-api-key"
-T0 = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
 
 
 class FakeRepository:
@@ -89,15 +90,32 @@ def repo() -> FakeRepository:
     return FakeRepository()
 
 
-def make_client(repo: FakeRepository, *, headers: dict[str, Any] | None = None,
-                api_key: str = KEY) -> TestClient:
-    app = create_app(_settings(api_key), repository=repo)
-    app.dependency_overrides[get_now] = lambda: T0
-    return TestClient(app, headers=headers)
+MakeClient = Callable[..., TestClient]
 
 
 @pytest.fixture
-def client(repo: FakeRepository) -> TestClient:
+def make_client() -> Iterator[MakeClient]:
+    """Build clients around an app with a fake repository and a fixed clock.
+
+    Every client is closed at teardown: an unclosed TestClient leaks anyio
+    streams, which surfaces later as a ResourceWarning in an unrelated test.
+    """
+    clients: list[TestClient] = []
+
+    def build(repo: FakeRepository, *, headers: dict[str, Any] | None = None,
+              api_key: str = KEY) -> TestClient:
+        app = create_app(_settings(api_key), repository=repo)
+        app.dependency_overrides[get_now] = lambda: T0
+        clients.append(TestClient(app, headers=headers))
+        return clients[-1]
+
+    yield build
+    for c in clients:
+        c.close()
+
+
+@pytest.fixture
+def client(repo: FakeRepository, make_client: MakeClient) -> TestClient:
     return make_client(repo, headers={API_KEY_HEADER: KEY})
 
 
@@ -110,7 +128,7 @@ def test_health_reports_healthy(client):
     assert response.json() == {"status": "healthy", "services": {"influxdb": "up"}}
 
 
-def test_health_is_503_when_degraded(repo):
+def test_health_is_503_when_degraded(repo, make_client):
     repo.healthy = False
     response = make_client(repo).get("/api/v1/health")
     # 503, not 200: probes and load balancers only look at the status code.
@@ -118,7 +136,7 @@ def test_health_is_503_when_degraded(repo):
     assert response.json() == {"status": "degraded", "services": {"influxdb": "down"}}
 
 
-def test_health_does_not_require_api_key(repo):
+def test_health_does_not_require_api_key(repo, make_client):
     assert make_client(repo).get("/api/v1/health").status_code == 200
 
 
@@ -210,7 +228,7 @@ def test_invalid_query_params_are_422_and_never_reach_the_repository(client, rep
     assert repo.calls == []
 
 
-def test_openapi_documents_allowed_services():
+def test_openapi_documents_allowed_services(make_client):
     schema = make_client(FakeRepository()).get("/openapi.json").json()
     service_enum = schema["components"]["schemas"]["ServiceName"]["enum"]
     assert set(service_enum) == {"auth-service", "payment-gateway", "order-api"}
@@ -268,30 +286,30 @@ def _call(c: TestClient, method: str, path: str):
 
 @pytest.mark.parametrize(("method", "path"), PROTECTED)
 @pytest.mark.parametrize("headers", [None, {API_KEY_HEADER: "not-the-real-key"}])
-def test_protected_endpoints_reject_missing_or_wrong_key(repo, method, path, headers):
+def test_protected_endpoints_reject_missing_or_wrong_key(repo, make_client, method, path, headers):
     assert _call(make_client(repo, headers=headers), method, path).status_code == 401
     assert repo.calls == [] and repo.written == []
 
 
-def test_non_ascii_api_key_is_rejected_not_a_server_error(repo):
+def test_non_ascii_api_key_is_rejected_not_a_server_error(repo, make_client):
     # Regression: secrets.compare_digest raises TypeError on non-ASCII str,
     # which turned this header into a 500.
     c = make_client(repo, headers={API_KEY_HEADER: "caf\xe9".encode("latin-1")})
     assert c.get("/api/v1/controls").status_code == 401
 
 
-def test_protected_endpoints_fail_closed_without_a_configured_key(repo):
+def test_protected_endpoints_fail_closed_without_a_configured_key(repo, make_client):
     c = make_client(repo, headers={API_KEY_HEADER: ""}, api_key="")
     assert c.get("/api/v1/controls").status_code == 503
 
 
-def test_app_refuses_to_start_without_an_api_key(repo):
+def test_app_refuses_to_start_without_an_api_key(repo, make_client):
     # Entering the client runs the lifespan.
     with pytest.raises(RuntimeError, match="API_KEY is not set"), make_client(repo, api_key=""):
         pass
 
 
-def test_lifespan_closes_the_repository_on_shutdown(repo):
+def test_lifespan_closes_the_repository_on_shutdown(repo, make_client):
     with make_client(repo):
         assert not repo.closed
     assert repo.closed

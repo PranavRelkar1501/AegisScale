@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -15,7 +15,7 @@ from common.constants import (
 )
 
 T = Thresholds()
-NOW = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 15, 12, tzinfo=UTC)
 
 
 def fc(metric: Metric, predicted: float, *, conf: float = 0.9, slope: float = 1.0,

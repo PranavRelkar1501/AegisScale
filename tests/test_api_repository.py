@@ -7,7 +7,7 @@ functions, without HTTP or InfluxDB.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -26,7 +26,7 @@ from aegis_api.repository import (
 from aegis_api.schemas import EventStatus, OperatorControls, ServiceName
 from common.constants import ALPHA_MAX, DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
 
-NOW = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 15, 12, tzinfo=UTC)
 ORDER_API = ServiceName("order-api")
 
 
