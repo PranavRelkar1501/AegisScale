@@ -31,7 +31,9 @@ def api_key_guard(expected: str) -> Callable[[str | None], Awaitable[None]]:
     async def require_api_key(key: str | None = Security(_header)) -> None:
         if not expected:
             # Defence in depth: the app already refuses to start without a key.
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "API key auth is not configured")
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "API key auth is not configured"
+            )
         if key is None or not keys_match(key, expected):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or missing API key")
 

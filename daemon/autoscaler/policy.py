@@ -54,11 +54,7 @@ def should_alert(
     breach: Forecast | None, *, gate: float, now_s: float, last_alert_s: float, cooldown_s: float
 ) -> bool:
     """Act on a breach only if the model is confident and we're not in cooldown."""
-    return (
-        breach is not None
-        and breach.confidence >= gate
-        and (now_s - last_alert_s) > cooldown_s
-    )
+    return breach is not None and breach.confidence >= gate and (now_s - last_alert_s) > cooldown_s
 
 
 @dataclass(frozen=True)

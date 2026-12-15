@@ -44,9 +44,7 @@ class _FakeInflux:
         if "operator_controls" in flux and self.stored is not None:
             if isinstance(self.stored, list):
                 return pd.DataFrame(self.stored)
-            return pd.DataFrame(
-                [{"_time": datetime(2026, 12, 1, tzinfo=UTC), **self.stored}]
-            )
+            return pd.DataFrame([{"_time": datetime(2026, 12, 1, tzinfo=UTC), **self.stored}])
         return pd.DataFrame()
 
     def write(self, *, bucket: str, record: Any) -> None:
@@ -122,10 +120,8 @@ def test_widgets_merge_fields_written_at_different_times():
     # After per-field writes, last() |> pivot() returns one row per field.
     fake = _FakeInflux(
         stored=[
-            {"_time": datetime(2026, 12, 1, 10, tzinfo=UTC),
-             "alpha": None, "auto_scaling": False},
-            {"_time": datetime(2026, 12, 1, 11, tzinfo=UTC),
-             "alpha": 0.55, "auto_scaling": None},
+            {"_time": datetime(2026, 12, 1, 10, tzinfo=UTC), "alpha": None, "auto_scaling": False},
+            {"_time": datetime(2026, 12, 1, 11, tzinfo=UTC), "alpha": 0.55, "auto_scaling": None},
         ]
     )
     at = _run(fake)
@@ -146,8 +142,13 @@ def test_dashboard_logs_are_valid_json_even_with_quotes():
     assert len(logger.handlers) == 1
 
     record = logger.makeRecord(
-        "dashboard", logging.ERROR, __file__, 1,
-        'Flux query failed: unexpected token "}"\nat line 3', None, None,
+        "dashboard",
+        logging.ERROR,
+        __file__,
+        1,
+        'Flux query failed: unexpected token "}"\nat line 3',
+        None,
+        None,
     )
     parsed = json.loads(logger.handlers[0].format(record))
     assert parsed["message"] == 'Flux query failed: unexpected token "}"\nat line 3'

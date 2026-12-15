@@ -48,9 +48,9 @@ EVENTS_BUCKET: Final[str] = settings.events_bucket
 # Validated dark-surface categorical palette (fixed slot order, never cycled)
 # plus the reserved status yellow for scale-out flashes.
 SERIES_COLORS: Final[dict[str, str]] = {
-    "auth-service": "#3987e5",     # blue  — slot 1
+    "auth-service": "#3987e5",  # blue  — slot 1
     "payment-gateway": "#199e70",  # aqua  — slot 2
-    "order-api": "#c98500",        # yellow — slot 3
+    "order-api": "#c98500",  # yellow — slot 3
 }
 FLASH_WARNING: Final[str] = "#fab219"
 
@@ -202,11 +202,7 @@ def build_postmortem(row: pd.Series) -> str:
     context = str(row.get("metric_context", ""))
     before = row.get("replicas_before", "?")
     after = row.get("replicas_after", "?")
-    added = (
-        int(after) - int(before)
-        if pd.notna(before) and pd.notna(after)
-        else 0
-    )
+    added = int(after) - int(before) if pd.notna(before) and pd.notna(after) else 0
     if "RPS" in context:
         return (
             f"Identified cyclical spike profile on **{service}** matching historical "
@@ -273,6 +269,7 @@ st.caption(
     f"Forecast horizon: T+{FORECAST_HORIZON_MIN} minutes."
 )
 
+
 def _on_alpha_change() -> None:
     """Persist alpha, only ever in response to an operator moving the slider."""
     write_operator_controls(alpha=st.session_state["alpha"])
@@ -294,18 +291,20 @@ with st.sidebar:
     st.header("⚙️ System Knobs")
     alpha = st.slider(
         "Model Anomaly Sensitivity Alpha",
-        min_value=ALPHA_MIN, max_value=ALPHA_MAX, step=0.01,
+        min_value=ALPHA_MIN,
+        max_value=ALPHA_MAX,
+        step=0.01,
         key="alpha",
         on_change=_on_alpha_change,
         help="Higher alpha lowers the model-confidence gate the daemon requires "
-             "before raising a predictive scaling alert.",
+        "before raising a predictive scaling alert.",
     )
     auto_scaling = st.toggle(
         "Automated AI Scaling",
         key="auto_scaling",
         on_change=_on_auto_scaling_change,
         help="Off = Manual Intervention Override Mode: alerts are logged as "
-             "PENDING_MANUAL_APPROVAL and no replicas are mutated.",
+        "PENDING_MANUAL_APPROVAL and no replicas are mutated.",
     )
     mode_label = "🤖 Automated AI Scaling" if auto_scaling else "🧑‍🔧 Manual Intervention Override"
     st.info(f"Active mode: **{mode_label}**")
@@ -337,8 +336,10 @@ def realtime_panel() -> None:
         color = SERIES_COLORS[service]
         fig.add_trace(
             go.Scatter(
-                x=history["_time"], y=history[field],
-                mode="lines", name=service,
+                x=history["_time"],
+                y=history[field],
+                mode="lines",
+                name=service,
                 line={"color": color, "width": 2},
                 hovertemplate=f"{service}<br>%{{x|%H:%M:%S}} — %{{y:.1f}}<extra></extra>",
             )
@@ -428,7 +429,9 @@ def rootcause_panel() -> None:
     st.subheader("View 3 · Root-Cause Summary Panel")
     events = scaling_events(window="-2h")
     if events.empty:
-        st.info("No anomalies recorded yet — the first scaling events usually appear within a minute of the streamer starting.")
+        st.info(
+            "No anomalies recorded yet — the first scaling events usually appear within a minute of the streamer starting."
+        )
         return
 
     # Show the terminal record per event id (EXECUTED supersedes PENDING).

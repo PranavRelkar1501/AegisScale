@@ -77,8 +77,9 @@ def telemetry_flux(bucket: str, service: ServiceName | None, window_minutes: int
     '''
 
 
-def _latest_per_service_flux(bucket: str, measurement: str, lookback: str,
-                             service: ServiceName | None) -> str:
+def _latest_per_service_flux(
+    bucket: str, measurement: str, lookback: str, service: ServiceName | None
+) -> str:
     # last() defaults to the _value column, which pivot() removes ("no
     # column _value exists"); after pivot it must be last(column: "_time").
     return f'''
@@ -132,7 +133,9 @@ def controls_flux(bucket: str) -> str:
     '''
 
 
-_INTERNAL_KEYS = frozenset({"result", "table", "_start", "_stop", "_measurement", "_field", "_value"})
+_INTERNAL_KEYS = frozenset(
+    {"result", "table", "_start", "_stop", "_measurement", "_field", "_value"}
+)
 
 
 def rows_from_tables(tables: Any) -> list[dict[str, Any]]:
@@ -168,7 +171,9 @@ class InfluxRepository:
         except Exception:  # noqa: BLE001  any failure means "not healthy"
             return False
 
-    async def telemetry(self, service: ServiceName | None, window_minutes: int) -> list[TelemetryPoint]:
+    async def telemetry(
+        self, service: ServiceName | None, window_minutes: int
+    ) -> list[TelemetryPoint]:
         rows = await self._rows(telemetry_flux(self._raw, service, window_minutes))
         return [TelemetryPoint.model_validate(r) for r in rows]
 
@@ -187,7 +192,9 @@ class InfluxRepository:
     async def controls_rows(self) -> list[ControlsRow]:
         rows = await self._rows(controls_flux(self._events))
         return [
-            ControlsRow(time=r.get("time"), alpha=r.get("alpha"), auto_scaling=r.get("auto_scaling"))
+            ControlsRow(
+                time=r.get("time"), alpha=r.get("alpha"), auto_scaling=r.get("auto_scaling")
+            )
             for r in rows
         ]
 

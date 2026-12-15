@@ -18,10 +18,16 @@ T = Thresholds()
 NOW = datetime(2026, 12, 15, 12, tzinfo=UTC)
 
 
-def fc(metric: Metric, predicted: float, *, conf: float = 0.9, slope: float = 1.0,
-       current: float = 0.0) -> Forecast:
-    return Forecast(metric=metric, current_value=current, predicted_value=predicted,
-                    confidence=conf, slope_per_s=slope)
+def fc(
+    metric: Metric, predicted: float, *, conf: float = 0.9, slope: float = 1.0, current: float = 0.0
+) -> Forecast:
+    return Forecast(
+        metric=metric,
+        current_value=current,
+        predicted_value=predicted,
+        confidence=conf,
+        slope_per_s=slope,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -50,15 +56,17 @@ def test_empty_forecasts_mean_no_breach():
 @pytest.mark.parametrize(
     ("conf", "since_last", "expected"),
     [
-        (0.90, 1_000.0, True),   # confident, cooled down
+        (0.90, 1_000.0, True),  # confident, cooled down
         (0.70, 1_000.0, False),  # below the gate
-        (0.90, 30.0, False),     # still in cooldown
+        (0.90, 30.0, False),  # still in cooldown
     ],
 )
 def test_should_alert_requires_confidence_and_cooldown(conf, since_last, expected):
     breach = fc("cpu", 95.0, conf=conf)
-    assert should_alert(breach, gate=0.8, now_s=since_last, last_alert_s=0.0,
-                        cooldown_s=90.0) is expected
+    assert (
+        should_alert(breach, gate=0.8, now_s=since_last, last_alert_s=0.0, cooldown_s=90.0)
+        is expected
+    )
 
 
 # --------------------------------------------------------------------------
@@ -79,15 +87,27 @@ def test_manual_mode_waits_for_an_operator():
 def test_memory_pressure_alerts_but_never_scales(auto_scaling):
     d = decide(fc("ram", 97.0), auto_scaling=auto_scaling, thresholds=T, horizon_s=900, now=NOW)
     assert (d.action, d.status, d.scale_out) == (
-        Action.ALERT_MEMORY_PRESSURE, STATUS_ANOMALY_LOGGED, False,
+        Action.ALERT_MEMORY_PRESSURE,
+        STATUS_ANOMALY_LOGGED,
+        False,
     )
 
 
 def test_breach_time_is_the_eta_capped_at_the_horizon():
-    soon = decide(fc("cpu", 95.0, current=75.0, slope=2.0), auto_scaling=True,
-                  thresholds=T, horizon_s=900, now=NOW)
+    soon = decide(
+        fc("cpu", 95.0, current=75.0, slope=2.0),
+        auto_scaling=True,
+        thresholds=T,
+        horizon_s=900,
+        now=NOW,
+    )
     assert soon.predicted_breach_time == NOW + timedelta(seconds=5)  # (85-75)/2
 
-    far = decide(fc("cpu", 95.0, current=10.0, slope=0.01), auto_scaling=True,
-                 thresholds=T, horizon_s=900, now=NOW)
+    far = decide(
+        fc("cpu", 95.0, current=10.0, slope=0.01),
+        auto_scaling=True,
+        thresholds=T,
+        horizon_s=900,
+        now=NOW,
+    )
     assert far.predicted_breach_time == NOW + timedelta(seconds=900)

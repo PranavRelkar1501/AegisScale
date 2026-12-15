@@ -99,9 +99,7 @@ class PredictorDaemon:
     async def prediction_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                await asyncio.wait_for(
-                    self._stop.wait(), timeout=self.config.prediction_interval_s
-                )
+                await asyncio.wait_for(self._stop.wait(), timeout=self.config.prediction_interval_s)
                 break
             except TimeoutError:
                 pass
@@ -160,7 +158,9 @@ class PredictorDaemon:
             if scale_in is not None:
                 logger.info(
                     "Scale-in %s: %d -> %d replicas after quiet period",
-                    service, scale_in[0], scale_in[1],
+                    service,
+                    scale_in[0],
+                    scale_in[1],
                 )
 
     # ------------------------------------------------------------- actuation
@@ -195,7 +195,12 @@ class PredictorDaemon:
         )
         logger.info(
             "Predictive alert %s: service=%s %s replicas %d->%d status=%s",
-            event.event_id, service, event.metric_context, before, after, event.status,
+            event.event_id,
+            service,
+            event.metric_context,
+            before,
+            after,
+            event.status,
         )
 
         if event.status == STATUS_PENDING_SCALE_OUT:
@@ -257,9 +262,7 @@ class PredictorDaemon:
         ]
         stop_waiter = asyncio.create_task(self._stop.wait(), name="stop")
         try:
-            done, _ = await asyncio.wait(
-                {*tasks, stop_waiter}, return_when=asyncio.FIRST_COMPLETED
-            )
+            done, _ = await asyncio.wait({*tasks, stop_waiter}, return_when=asyncio.FIRST_COMPLETED)
             # Re-raise a crashed loop so the process exits non-zero and
             # `restart: unless-stopped` brings the daemon back.
             for task in done:

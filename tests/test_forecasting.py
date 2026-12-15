@@ -99,7 +99,10 @@ def test_fit_forecast_noise_scores_low_confidence():
 # --------------------------------------------------------------------------
 def _cpu(current: float, slope: float) -> Forecast:
     return Forecast(
-        metric="cpu", current_value=current, predicted_value=current, confidence=1.0,
+        metric="cpu",
+        current_value=current,
+        predicted_value=current,
+        confidence=1.0,
         slope_per_s=slope,
     )
 

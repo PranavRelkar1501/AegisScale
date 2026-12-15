@@ -80,8 +80,12 @@ def _settings(api_key: str = KEY) -> ApiSettings:
     # model_construct skips validation, so a test can build the empty-key
     # config that ApiSettings() itself rejects.
     return ApiSettings.model_construct(
-        influx_url="http://unused", influx_token=SecretStr("unused"), influx_org="o",
-        raw_bucket="raw", events_bucket="events", api_key=SecretStr(api_key),
+        influx_url="http://unused",
+        influx_token=SecretStr("unused"),
+        influx_org="o",
+        raw_bucket="raw",
+        events_bucket="events",
+        api_key=SecretStr(api_key),
     )
 
 
@@ -102,8 +106,9 @@ def make_client() -> Iterator[MakeClient]:
     """
     clients: list[TestClient] = []
 
-    def build(repo: FakeRepository, *, headers: dict[str, Any] | None = None,
-              api_key: str = KEY) -> TestClient:
+    def build(
+        repo: FakeRepository, *, headers: dict[str, Any] | None = None, api_key: str = KEY
+    ) -> TestClient:
         app = create_app(_settings(api_key), repository=repo)
         app.dependency_overrides[get_now] = lambda: T0
         clients.append(TestClient(app, headers=headers))
@@ -144,10 +149,16 @@ def test_health_does_not_require_api_key(repo, make_client):
 # Data endpoints
 # --------------------------------------------------------------------------
 def test_telemetry_returns_repository_rows(client, repo):
-    repo.telemetry_rows = [TelemetryPoint(
-        time=T0, service_name="auth-service", cpu_percentage=42.0, ram_percentage=55.0,
-        requests_per_second=120.0, current_replicas=2,
-    )]
+    repo.telemetry_rows = [
+        TelemetryPoint(
+            time=T0,
+            service_name="auth-service",
+            cpu_percentage=42.0,
+            ram_percentage=55.0,
+            requests_per_second=120.0,
+            current_replicas=2,
+        )
+    ]
     body = client.get("/api/v1/telemetry").json()
     assert body[0]["service_name"] == "auth-service"
     assert body[0]["cpu_percentage"] == 42.0
@@ -155,7 +166,9 @@ def test_telemetry_returns_repository_rows(client, repo):
 
 
 def test_telemetry_passes_service_and_window(client, repo):
-    response = client.get("/api/v1/telemetry", params={"service": "order-api", "window_minutes": 30})
+    response = client.get(
+        "/api/v1/telemetry", params={"service": "order-api", "window_minutes": 30}
+    )
     assert response.status_code == 200
     assert repo.calls == [("telemetry", (ServiceName("order-api"), 30))]
 
@@ -168,18 +181,32 @@ def test_endpoints_return_empty_list_when_no_data(client, path):
 
 
 def test_forecasts_returns_latest_per_service(client, repo):
-    repo.forecast_rows = [ForecastPoint(time=T0, service_name="order-api", cpu_forecast=88.5,
-                                        cpu_confidence=0.91, horizon_seconds=900.0)]
+    repo.forecast_rows = [
+        ForecastPoint(
+            time=T0,
+            service_name="order-api",
+            cpu_forecast=88.5,
+            cpu_confidence=0.91,
+            horizon_seconds=900.0,
+        )
+    ]
     body = client.get("/api/v1/forecasts", params={"service": "order-api"}).json()
     assert body[0]["cpu_forecast"] == 88.5
     assert repo.calls == [("forecasts", ServiceName("order-api"))]
 
 
 def test_replicas_returns_latest_per_service(client, repo):
-    repo.replica_rows = [ReplicaState(time=T0, service_name="payment-gateway", active_replica_count=5)]
+    repo.replica_rows = [
+        ReplicaState(time=T0, service_name="payment-gateway", active_replica_count=5)
+    ]
     body = client.get("/api/v1/replicas").json()
-    assert body == [{"time": "2026-07-19T12:00:00Z", "service_name": "payment-gateway",
-                     "active_replica_count": 5}]
+    assert body == [
+        {
+            "time": "2026-07-19T12:00:00Z",
+            "service_name": "payment-gateway",
+            "active_replica_count": 5,
+        }
+    ]
 
 
 def test_events_defaults(client, repo):
@@ -189,19 +216,36 @@ def test_events_defaults(client, repo):
 
 
 def test_events_passes_filters_and_pagination(client, repo):
-    repo.event_rows = [ScalingEvent(
-        time=T0, event_id="evt_1234_scale_out", target_service="order-api",
-        scaling_action="SCALE_OUT", trigger_timestamp=T0.isoformat(),
-        predicted_breach_time=T0.isoformat(), metric_context="RPS projected at 950",
-        replicas_before=2, replicas_after=5, system_status="EXECUTED_SUCCESSFULLY",
-    )]
-    response = client.get("/api/v1/events", params={
-        "service": "order-api", "status": "EXECUTED_SUCCESSFULLY", "limit": 10, "offset": 20,
-    })
+    repo.event_rows = [
+        ScalingEvent(
+            time=T0,
+            event_id="evt_1234_scale_out",
+            target_service="order-api",
+            scaling_action="SCALE_OUT",
+            trigger_timestamp=T0.isoformat(),
+            predicted_breach_time=T0.isoformat(),
+            metric_context="RPS projected at 950",
+            replicas_before=2,
+            replicas_after=5,
+            system_status="EXECUTED_SUCCESSFULLY",
+        )
+    ]
+    response = client.get(
+        "/api/v1/events",
+        params={
+            "service": "order-api",
+            "status": "EXECUTED_SUCCESSFULLY",
+            "limit": 10,
+            "offset": 20,
+        },
+    )
     assert response.json()[0]["event_id"] == "evt_1234_scale_out"
-    (_, query), = repo.calls
+    ((_, query),) = repo.calls
     assert (query.service, query.status, query.limit, query.offset) == (
-        "order-api", "EXECUTED_SUCCESSFULLY", 10, 20,
+        "order-api",
+        "EXECUTED_SUCCESSFULLY",
+        10,
+        20,
     )
 
 
@@ -239,13 +283,19 @@ def test_openapi_documents_allowed_services(make_client):
 # --------------------------------------------------------------------------
 def test_get_controls_returns_defaults_when_none_written(client):
     body = client.get("/api/v1/controls").json()
-    assert body == {"alpha": DEFAULT_ALPHA, "auto_scaling": DEFAULT_AUTO_SCALING,
-                    "updated_at": "2026-07-19T12:00:00Z"}
+    assert body == {
+        "alpha": DEFAULT_ALPHA,
+        "auto_scaling": DEFAULT_AUTO_SCALING,
+        "updated_at": "2026-07-19T12:00:00Z",
+    }
 
 
 def test_get_controls_merges_fields_written_at_different_times(client, repo):
     older, newer = T0, T0.replace(minute=30)
-    repo.controls = [ControlsRow(time=newer, alpha=0.7), ControlsRow(time=older, auto_scaling=False)]
+    repo.controls = [
+        ControlsRow(time=newer, alpha=0.7),
+        ControlsRow(time=older, auto_scaling=False),
+    ]
     body = client.get("/api/v1/controls").json()
     assert body["alpha"] == 0.7
     assert body["auto_scaling"] is False
@@ -255,7 +305,11 @@ def test_get_controls_merges_fields_written_at_different_times(client, repo):
 def test_put_controls_writes_both_fields_and_echoes_them(client, repo):
     response = client.put("/api/v1/controls", json={"alpha": 0.5, "auto_scaling": False})
     assert response.status_code == 200
-    assert response.json() == {"alpha": 0.5, "auto_scaling": False, "updated_at": "2026-07-19T12:00:00Z"}
+    assert response.json() == {
+        "alpha": 0.5,
+        "auto_scaling": False,
+        "updated_at": "2026-07-19T12:00:00Z",
+    }
     assert repo.written == [OperatorControls(alpha=0.5, auto_scaling=False, updated_at=T0)]
 
 

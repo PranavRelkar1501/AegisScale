@@ -30,9 +30,7 @@ def merge_controls(rows: Iterable[ControlsRow], *, now: datetime) -> OperatorCon
     clamped to its bounds exactly as the daemon does, so the API reports
     the value actually in effect (and a bad stored value isn't a 500).
     """
-    ordered = sorted(
-        rows, key=lambda r: r.time or datetime.min.replace(tzinfo=now.tzinfo)
-    )
+    ordered = sorted(rows, key=lambda r: r.time or datetime.min.replace(tzinfo=now.tzinfo))
     alpha, auto_scaling, updated_at = DEFAULT_ALPHA, DEFAULT_AUTO_SCALING, None
     for row in ordered:
         if row.alpha is not None:
@@ -41,6 +39,4 @@ def merge_controls(rows: Iterable[ControlsRow], *, now: datetime) -> OperatorCon
             auto_scaling = row.auto_scaling
         if row.time is not None:
             updated_at = row.time
-    return OperatorControls(
-        alpha=alpha, auto_scaling=auto_scaling, updated_at=updated_at or now
-    )
+    return OperatorControls(alpha=alpha, auto_scaling=auto_scaling, updated_at=updated_at or now)

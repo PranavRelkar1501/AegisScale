@@ -42,11 +42,11 @@ KAFKA_BOOTSTRAP: Final[str] = settings.kafka_bootstrap_servers
 TELEMETRY_TOPIC: Final[str] = settings.telemetry_topic
 TICK_INTERVAL_S: Final[float] = 1.0
 
-FLASH_SALE_PERIOD_S: Final[float] = 300.0   # every 5 minutes
+FLASH_SALE_PERIOD_S: Final[float] = 300.0  # every 5 minutes
 FLASH_SALE_DURATION_S: Final[float] = 60.0
 FLASH_SALE_PEAK_RPS: Final[float] = 1200.0
 FLASH_SALE_PEAK_CPU: Final[float] = 92.0
-FLASH_SALE_EXP_K: Final[float] = 4.0        # steepness of the exponential ramp
+FLASH_SALE_EXP_K: Final[float] = 4.0  # steepness of the exponential ramp
 
 MEMORY_LEAK_PERIOD_S: Final[float] = 420.0  # every 7 minutes
 MEMORY_LEAK_CEILING: Final[float] = 95.0

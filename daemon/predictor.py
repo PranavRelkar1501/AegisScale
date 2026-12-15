@@ -56,7 +56,10 @@ async def main() -> None:
 
     logger.info(
         "Predictor daemon online: window=%.0fs horizon=%.0fs cpu_gate=%.1f rps_gate=%.0f",
-        config.window_s, config.horizon_s, config.thresholds.cpu, config.thresholds.rps,
+        config.window_s,
+        config.horizon_s,
+        config.thresholds.cpu,
+        config.thresholds.rps,
     )
     await daemon.run()
 

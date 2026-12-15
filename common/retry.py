@@ -40,7 +40,11 @@ async def retry_with_backoff(
             delay = delays_s[min(number - 1, len(delays_s) - 1)]
             logger.warning(
                 "%s unavailable (attempt %d/%d): %s — retrying in %.0fs",
-                target, number, max_attempts, exc, delay,
+                target,
+                number,
+                max_attempts,
+                exc,
+                delay,
             )
             await asyncio.sleep(delay)
         else:
