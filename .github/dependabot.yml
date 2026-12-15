@@ -1,0 +1,25 @@
+# Keeps pinned versions from going stale. Python dependencies are locked by
+# scripts/lock.sh (run with --upgrade to move them deliberately); Dependabot
+# covers what that script doesn't: base-image digests and CI actions.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories: ["/streamer", "/daemon", "/api", "/app"]
+    schedule:
+      interval: weekly
+    groups:
+      python-base-image:
+        patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

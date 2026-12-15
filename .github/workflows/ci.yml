@@ -23,10 +23,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install ruff (version pinned in requirements.txt)
-        run: pip install "$(grep '^ruff==' requirements.txt)"
+      - name: Install ruff and uv (versions pinned in requirements.txt)
+        run: pip install $(grep -oE '^(ruff|uv)==[^ ]+' requirements.txt)
       - run: ruff check --output-format=github .
       - run: ruff format --check .
+      - name: Dependency locks match their requirements.in
+        run: |
+          scripts/lock.sh
+          git diff --exit-code -- requirements.txt '*/requirements.txt' \
+            || { echo "::error::Locks are stale: run scripts/lock.sh and commit the result"; exit 1; }
 
   typecheck:
     name: Type check
@@ -37,7 +42,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install --require-hashes -r requirements.txt
       - run: mypy  # files and strictness come from pyproject.toml
 
   test:
@@ -49,7 +54,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install --require-hashes -r requirements.txt
       - run: pytest
 
   images:
@@ -64,10 +69,11 @@ jobs:
         run: docker compose config --quiet
       - name: Build all service images
         run: docker compose build
-      - name: Import every entrypoint inside its image
+      - name: Import every entrypoint inside its image, as non-root
         run: |
-          docker compose run --rm --no-deps streamer python -c "import main"
-          docker compose run --rm --no-deps daemon python -c "import predictor"
-          docker compose run --rm --no-deps api python -c "import main"
+          nonroot='import os; assert os.getuid() != 0, "image runs as root"'
+          docker compose run --rm --no-deps streamer python -c "$nonroot; import main"
+          docker compose run --rm --no-deps daemon python -c "$nonroot; import predictor"
+          docker compose run --rm --no-deps api python -c "$nonroot; import main"
           # Importing ui.py would execute the Streamlit page; check its deps instead.
-          docker compose run --rm --no-deps app python -c "import streamlit, plotly, pandas, common.settings"
+          docker compose run --rm --no-deps app python -c "$nonroot; import streamlit, plotly, pandas, common.settings"
