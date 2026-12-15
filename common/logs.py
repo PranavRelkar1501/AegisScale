@@ -1,17 +1,52 @@
-"""Structured single-line JSON logging, identical across services."""
+"""Structured single-line JSON logging, identical across services.
+
+Besides the message, a line carries:
+
+* context fields bound with ``log_context(...)``: e.g. the API binds
+  ``request_id`` for the duration of a request, so every line logged while
+  serving it (including from worker threads) can be correlated;
+* structured fields passed as ``logger.info("...", extra={...})``, emitted
+  as JSON keys rather than interpolated into the message, so log tooling
+  can filter on them.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
+_log_context: ContextVar[dict[str, Any] | None] = ContextVar("log_context", default=None)
+
+# Attributes every LogRecord has; anything else on a record came from `extra=`.
+_RESERVED = frozenset(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {
+    "message",
+    "asctime",
+    "taskName",
+}
+
+
+@contextmanager
+def log_context(**fields: Any) -> Iterator[None]:
+    """Add ``fields`` to every log line emitted inside the block.
+
+    Backed by a ContextVar, so it is per-request under asyncio and is
+    copied into ``asyncio.to_thread`` workers.
+    """
+    token = _log_context.set({**(_log_context.get() or {}), **fields})
+    try:
+        yield
+    finally:
+        _log_context.reset(token)
+
 
 class JsonLogFormatter(logging.Formatter):
-    """One JSON object per line: ts, level, logger, message (+ exception).
+    """One JSON object per line: ts, level, logger, message, context, extras.
 
     Built with json.dumps, so quotes and newlines in messages or tracebacks
     are escaped correctly.
@@ -24,9 +59,13 @@ class JsonLogFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
+        payload.update(_log_context.get() or {})
+        payload.update(
+            (key, value) for key, value in record.__dict__.items() if key not in _RESERVED
+        )
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(payload)
+        return json.dumps(payload, default=str)
 
 
 def json_stream_handler() -> logging.Handler:

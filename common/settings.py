@@ -38,11 +38,16 @@ class InfluxSettings(_Base):
     events_bucket: str = "autoscaling_events"
 
 
-class StreamerSettings(KafkaSettings):
+class MetricsSettings(_Base):
+    # Prometheus endpoint for services that have no HTTP API of their own.
+    metrics_port: int = Field(default=9100, ge=1, le=65535)
+
+
+class StreamerSettings(KafkaSettings, MetricsSettings):
     pass
 
 
-class DaemonSettings(KafkaSettings, InfluxSettings):
+class DaemonSettings(KafkaSettings, InfluxSettings, MetricsSettings):
     pass
 
 
