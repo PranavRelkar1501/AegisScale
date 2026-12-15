@@ -28,6 +28,7 @@ from typing import Any, Final
 
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
+from prometheus_client import Counter, Gauge, start_http_server
 
 from common.constants import SERVICES as SERVICE_NAMES
 from common.logs import configure_logging
@@ -53,6 +54,14 @@ MEMORY_LEAK_CEILING: Final[float] = 95.0
 MEMORY_LEAK_RATE_PCT_S: Final[float] = (MEMORY_LEAK_CEILING - 45.0) / 300.0
 
 logger = configure_logging("streamer")
+
+# Prometheus metrics (served on settings.metrics_port).
+PUBLISHED = Counter("aegis_streamer_published_total", "Telemetry payloads published", ["service"])
+PUBLISH_FAILURES = Counter(
+    "aegis_streamer_publish_failures_total", "Telemetry batches that failed to publish"
+)
+LAST_PUBLISH_METRIC: Final[str] = "aegis_streamer_last_publish_timestamp_seconds"
+LAST_PUBLISH = Gauge(LAST_PUBLISH_METRIC, "Unix time of the last successful batch (liveness)")
 
 
 # --------------------------------------------------------------------------
@@ -183,7 +192,12 @@ async def stream_forever(stop_event: asyncio.Event) -> None:
                 ]
                 await asyncio.gather(*coros)
             except KafkaError:
+                PUBLISH_FAILURES.inc()
                 logger.exception("Failed to publish telemetry batch; will retry next tick")
+            else:
+                for payload in payloads:
+                    PUBLISHED.labels(payload["service_name"]).inc()
+                LAST_PUBLISH.set_to_current_time()
 
             tick += 1
             if tick % 30 == 0:
@@ -208,6 +222,7 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop_event.set)
+    start_http_server(settings.metrics_port)
     logger.info(
         "Telemetry streamer starting: topic=%s services=%s",
         TELEMETRY_TOPIC,

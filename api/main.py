@@ -14,7 +14,11 @@ from common.settings import ApiSettings
 
 # uvicorn installs its own plain-text handlers on these loggers before it
 # imports this module; taking them over routes request logs through JSON too.
-logger = configure_logging("api", adopt=("uvicorn", "uvicorn.error", "uvicorn.access"))
+# uvicorn's own access log is replaced by aegis_api.access, which is
+# structured and carries the request id, so keep only its warnings.
+logger = configure_logging(
+    "api", adopt=("uvicorn", "uvicorn.error", "uvicorn.access"), quiet=("uvicorn.access",)
+)
 
 settings = ApiSettings()
 app = create_app(settings)

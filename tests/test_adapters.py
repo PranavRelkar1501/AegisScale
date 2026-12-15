@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from prometheus_client import CollectorRegistry, generate_latest
 
 from autoscaler.adapters.influx import (
     InfluxStore,
@@ -20,6 +21,7 @@ from autoscaler.adapters.influx import (
     reading_point,
 )
 from autoscaler.adapters.kafka import KafkaTelemetrySource, _decode_json, parse_reading
+from autoscaler.adapters.prometheus import LAST_TICK_METRIC, PrometheusMetrics
 from autoscaler.domain import Action, Forecast, Sample, ScalingEvent, TelemetryReading
 from common.constants import STATUS_PENDING_SCALE_OUT
 
@@ -189,3 +191,81 @@ def test_influx_store_routes_records_to_the_right_buckets():
     asyncio.run(scenario())
     # Empty forecasts are skipped rather than written as a field-less point.
     assert [bucket for bucket, _ in written] == ["raw", "events"]
+
+
+# --------------------------------------------------------------------------
+# Prometheus metrics adapter
+# --------------------------------------------------------------------------
+def test_prometheus_metrics_export_engine_activity():
+    registry = CollectorRegistry()  # isolated from the process-wide default
+    m = PrometheusMetrics(registry)
+    at = datetime(2026, 12, 15, 12, tzinfo=UTC)
+    m.reading_ingested("order-api")
+    m.reading_ingested("order-api")
+    m.reading_dropped()
+    m.forecast_made("order-api", Forecast("cpu", 50, 91.0, 0.88, 0.1))
+    m.scaling_event(
+        ScalingEvent(
+            event_id="evt_x_scale_out",
+            service="order-api",
+            action=Action.SCALE_OUT,
+            status=STATUS_PENDING_SCALE_OUT,
+            trigger_ts=at,
+            predicted_breach_time=at,
+            metric_context="",
+            replicas_before=2,
+            replicas_after=5,
+        )
+    )
+    m.replicas_observed({"order-api": 5})
+    m.tick_completed(0.02)
+    m.store_write_failed("write_event")
+
+    def value(name: str, **labels: str) -> float | None:
+        return registry.get_sample_value(name, labels)
+
+    assert value("aegis_daemon_readings_total", service="order-api") == 2
+    assert value("aegis_daemon_readings_dropped_total") == 1
+    assert value("aegis_daemon_forecast_value", service="order-api", metric="cpu") == 91.0
+    assert value("aegis_daemon_forecast_confidence", service="order-api", metric="cpu") == 0.88
+    assert (
+        value(
+            "aegis_daemon_scaling_events_total",
+            service="order-api",
+            action="SCALE_OUT",
+            status=STATUS_PENDING_SCALE_OUT,
+        )
+        == 1
+    )
+    assert value("aegis_daemon_replicas", service="order-api") == 5
+    assert value("aegis_daemon_prediction_tick_seconds_count") == 1
+    assert value("aegis_daemon_store_write_failures_total", operation="write_event") == 1
+    assert (value(LAST_TICK_METRIC) or 0) > 0
+    # Event ids never become label values (unbounded cardinality).
+    assert b"evt_x_scale_out" not in generate_latest(registry)
+
+
+def test_kafka_source_counts_dropped_messages():
+    class _Msg:
+        def __init__(self, value: Any) -> None:
+            self.value = value
+
+    class _Consumer:
+        async def __aiter__(self):
+            for value in (None, VALID, {"junk": True}):
+                yield _Msg(value)
+
+    class _Metrics:
+        dropped = 0
+
+        def reading_dropped(self) -> None:
+            self.dropped += 1
+
+    metrics = _Metrics()
+
+    async def collect() -> None:
+        source = KafkaTelemetrySource(_Consumer(), default_replicas=2, metrics=metrics)  # type: ignore[arg-type]
+        _ = [r async for r in source]
+
+    asyncio.run(collect())
+    assert metrics.dropped == 2

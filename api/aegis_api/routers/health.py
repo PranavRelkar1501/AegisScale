@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Response, status
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from ..dependencies import RepositoryDep
 from ..schemas import Health
 
-# Mounted without auth: container/orchestrator probes carry no credentials.
-router = APIRouter(tags=["health"])
+# Mounted without auth: probes and the Prometheus scraper carry no
+# credentials. Neither endpoint exposes business data.
+router = APIRouter(tags=["operations"])
 
 
 @router.get(
@@ -24,3 +26,9 @@ async def health(response: Response, repo: RepositoryDep) -> Health:
         status="healthy" if ok else "degraded",
         services={"influxdb": "up" if ok else "down"},
     )
+
+
+@router.get("/metrics", include_in_schema=False)
+async def metrics() -> Response:
+    """Prometheus exposition of this process's metrics."""
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)

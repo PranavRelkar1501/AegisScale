@@ -17,6 +17,7 @@ import signal
 
 from autoscaler.adapters.influx import InfluxStore
 from autoscaler.adapters.kafka import KafkaTelemetrySource
+from autoscaler.adapters.prometheus import PrometheusMetrics
 from autoscaler.service import EngineConfig, PredictorDaemon
 from common.constants import SERVICES
 from common.influx import connect_influx
@@ -29,6 +30,10 @@ logger = configure_logging("predictor", quiet=("aiokafka",))
 async def main() -> None:
     settings = DaemonSettings()
     config = EngineConfig()
+    metrics = PrometheusMetrics()
+    # Up first, so the endpoint (and the healthcheck reading it) is
+    # available while connections are still being retried.
+    metrics.serve(settings.metrics_port)
 
     client = await connect_influx(
         url=settings.influx_url,
@@ -47,9 +52,10 @@ async def main() -> None:
         bootstrap_servers=settings.kafka_bootstrap_servers,
         topic=settings.telemetry_topic,
         default_replicas=config.replicas.min_replicas,
+        metrics=metrics,
     )
 
-    daemon = PredictorDaemon(source, store, services=SERVICES, config=config)
+    daemon = PredictorDaemon(source, store, services=SERVICES, config=config, metrics=metrics)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, daemon.request_stop)

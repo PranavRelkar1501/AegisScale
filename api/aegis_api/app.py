@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from common.influx import connect_influx
 from common.settings import ApiSettings
 
+from .observability import REQUEST_ID_HEADER, RequestContextMiddleware
 from .repository import InfluxRepository, Repository
 from .routers import controls, health, metrics
 from .security import api_key_guard
@@ -57,8 +58,15 @@ def create_app(settings: ApiSettings, *, repository: Repository | None = None) -
     )
     app.state.repository = repository
     app.add_middleware(
-        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=[REQUEST_ID_HEADER],
     )
+    # Added last, so it runs outermost: the request id and timing cover
+    # CORS handling and auth failures too.
+    app.add_middleware(RequestContextMiddleware)
 
     # Every data route requires the key; /health stays open for probes.
     auth = [Depends(api_key_guard(api_key))]

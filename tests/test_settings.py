@@ -67,6 +67,9 @@ def test_adopted_framework_loggers_emit_json(capsys):
     access = logging.getLogger("uvicorn.access")
     access.addHandler(logging.StreamHandler())
     access.propagate = False
+    # Logger levels are process-global, and api/main.py (imported by
+    # conftest) quiets this logger; reset it so the test owns its setup.
+    access.setLevel(logging.NOTSET)
     configure_logging("api", adopt=("uvicorn.access",))
     access.info('%s - "%s" %d', "127.0.0.1:5000", "GET /api/v1/health HTTP/1.1", 200)
     line = capsys.readouterr().out.strip().splitlines()[-1]

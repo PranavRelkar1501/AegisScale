@@ -50,3 +50,51 @@ class Store(TelemetryStore, EventStore, ControlsSource, Protocol):
     """Everything the engine persists or reads; one backend may provide all."""
 
     async def close(self) -> None: ...
+
+
+class EngineMetrics(Protocol):
+    """What the engine reports about itself (observability as a port).
+
+    The engine calls these at the points that matter operationally; it never
+    imports a metrics library. ``adapters/prometheus.py`` exports them, and
+    tests assert on them with a recording fake.
+    """
+
+    def reading_ingested(self, service: str) -> None: ...
+
+    def reading_dropped(self) -> None: ...
+
+    def forecast_made(self, service: str, forecast: Forecast) -> None: ...
+
+    def scaling_event(self, event: ScalingEvent) -> None: ...
+
+    def replicas_observed(self, counts: Mapping[str, int]) -> None: ...
+
+    def tick_completed(self, duration_s: float) -> None: ...
+
+    def store_write_failed(self, operation: str) -> None: ...
+
+
+class NullMetrics:
+    """The default ``EngineMetrics``: records nothing."""
+
+    def reading_ingested(self, service: str) -> None:
+        pass
+
+    def reading_dropped(self) -> None:
+        pass
+
+    def forecast_made(self, service: str, forecast: Forecast) -> None:
+        pass
+
+    def scaling_event(self, event: ScalingEvent) -> None:
+        pass
+
+    def replicas_observed(self, counts: Mapping[str, int]) -> None:
+        pass
+
+    def tick_completed(self, duration_s: float) -> None:
+        pass
+
+    def store_write_failed(self, operation: str) -> None:
+        pass

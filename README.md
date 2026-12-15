@@ -81,7 +81,7 @@ named Docker volumes; all containers share one isolated bridge network.
 | User | Each application image runs as an unprivileged user (uid 10001). Source files stay root-owned, so a compromised process can't modify its own code. CI fails if an image runs as root. |
 | Runtime | `read_only` root filesystem with a small `/tmp` tmpfs, `cap_drop: [ALL]`, `no-new-privileges`, and a memory limit per service (`docker-compose.yml`, `x-hardened`). |
 | Network | Published ports bind to `127.0.0.1`, so the dashboard, API and InfluxDB UI aren't reachable from the LAN. Remove the prefix in `docker-compose.yml` to expose one deliberately. |
-| Health | The API and dashboard have healthchecks, as do Redpanda and InfluxDB. |
+| Health | Every service has a healthcheck; the daemon's and streamer's check that their loops are still making progress (see Observability). |
 
 ## REST API
 
@@ -91,6 +91,7 @@ dashboard reads. Interactive OpenAPI docs are at http://localhost:8000/docs.
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/v1/health` | InfluxDB reachability: `200` healthy, `503` degraded. No key needed, so probes can call it. |
+| `GET /metrics` | Prometheus metrics for the API process. No key needed (no business data). |
 | `GET /api/v1/telemetry` | Raw metrics (`service`, `window_minutes`) |
 | `GET /api/v1/forecasts` | Latest T+15m forecast per service |
 | `GET /api/v1/replicas` | Latest replica count per service |
@@ -106,6 +107,53 @@ curl -H "X-API-Key: $API_KEY" http://localhost:8000/api/v1/replicas
 
 `API_KEY` has no built-in default: the service refuses to start without
 one, so a missing variable can't silently fall back to a well-known key.
+
+## Observability
+
+**Metrics.** The API serves Prometheus metrics at `/metrics`; the daemon and
+streamer serve theirs on port 9100 inside the network. Labels are bounded
+sets (service, metric, route template, status), never ids or raw URLs.
+
+| Metric | Meaning |
+|---|---|
+| `aegis_http_requests_total{method,route,status}` | API requests, by route *template* (`/api/v1/events`, 404s as `unmatched`) |
+| `aegis_http_request_duration_seconds` | API latency histogram |
+| `aegis_daemon_readings_total{service}` / `..._readings_dropped_total` | Telemetry ingested / rejected as malformed |
+| `aegis_daemon_forecast_value{service,metric}` / `..._forecast_confidence` | Latest T+15m forecast and its R² |
+| `aegis_daemon_scaling_events_total{service,action,status}` | Event records by lifecycle stage |
+| `aegis_daemon_replicas{service}` | Current replica count |
+| `aegis_daemon_prediction_tick_seconds` | Duration of a prediction tick (all services) |
+| `aegis_daemon_store_write_failures_total{operation}` | InfluxDB writes that failed and were skipped |
+| `aegis_streamer_published_total{service}` | Telemetry payloads published |
+
+In the daemon, metrics are a port (`EngineMetrics` in `autoscaler/ports.py`):
+the engine reports events, `adapters/prometheus.py` exports them, and tests
+assert on them with a recording fake.
+
+To browse them, start the optional Prometheus server:
+
+```bash
+docker compose --profile observability up -d   # then http://localhost:9090
+```
+
+**Liveness.** The daemon and streamer have no HTTP API, so each publishes a
+"last progress" timestamp (`aegis_daemon_last_tick_timestamp_seconds`,
+`aegis_streamer_last_publish_timestamp_seconds`). Their healthchecks
+(`python -m common.healthcheck`) fail when it is more than 30 s old, which
+catches a stuck process, not only a dead one. If Redpanda goes down the
+streamer turns unhealthy (it can't publish) while the daemon stays healthy
+(its loop still ticks), and both recover on their own.
+
+**Request IDs and logs.** Every API response carries `X-Request-ID`: the
+caller's, if it is a short id of `[A-Za-z0-9._-]`, otherwise a generated one
+(arbitrary header text is never echoed into logs). The id is bound to the
+log context, so every line written while serving the request carries it,
+including the structured access log:
+
+```json
+{"logger": "aegis_api.access", "message": "request completed", "request_id": "3f9a…",
+ "method": "GET", "path": "/api/v1/events", "route": "/api/v1/events", "status": 200, "duration_ms": 15.1}
+```
 
 ## Simulated anomaly schedule
 

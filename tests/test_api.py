@@ -7,12 +7,16 @@ tested separately, as pure functions, in test_api_repository.py.
 
 from __future__ import annotations
 
+import json
+import logging
+import re
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 from pydantic import SecretStr
 
 from aegis_api.app import create_app
@@ -29,6 +33,7 @@ from aegis_api.schemas import (
 )
 from aegis_api.security import API_KEY_HEADER
 from common.constants import DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
+from common.logs import JsonLogFormatter
 from common.settings import ApiSettings
 
 KEY = "test-api-key"
@@ -367,3 +372,98 @@ def test_lifespan_closes_the_repository_on_shutdown(repo, make_client):
     with make_client(repo):
         assert not repo.closed
     assert repo.closed
+
+
+# --------------------------------------------------------------------------
+# Observability: request ids, metrics, access logs
+# --------------------------------------------------------------------------
+class _JsonCapture(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFormatter(JsonLogFormatter())
+        self.lines: list[dict[str, Any]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(json.loads(self.format(record)))
+
+
+@pytest.fixture
+def json_logs() -> Iterator[_JsonCapture]:
+    handler = _JsonCapture()
+    root = logging.getLogger()
+    root.addHandler(handler)
+    old_level = root.level
+    root.setLevel(logging.INFO)
+    yield handler
+    root.removeHandler(handler)
+    root.setLevel(old_level)
+
+
+def test_every_response_carries_a_generated_request_id(client):
+    request_id = client.get("/api/v1/replicas").headers["X-Request-ID"]
+    assert re.fullmatch(r"[0-9a-f]{32}", request_id)
+
+
+def test_a_well_formed_caller_request_id_is_propagated(client):
+    response = client.get("/api/v1/replicas", headers={"X-Request-ID": "trace-42.abc"})
+    assert response.headers["X-Request-ID"] == "trace-42.abc"
+
+
+@pytest.mark.parametrize("bad", ["x" * 65, "evil value", "a;b", "line\tbreak"])
+def test_malformed_caller_request_ids_are_replaced(client, bad):
+    # Caller-controlled text must not flow into logs and headers verbatim.
+    assert (
+        client.get("/api/v1/replicas", headers={"X-Request-ID": bad}).headers["X-Request-ID"] != bad
+    )
+
+
+def test_logs_written_while_serving_a_request_carry_its_id(client, repo, json_logs):
+    async def telemetry_with_log(service, window_minutes):
+        logging.getLogger("aegis_api.repository").info("querying telemetry")
+        return []
+
+    repo.telemetry = telemetry_with_log
+    response = client.get("/api/v1/telemetry?window_minutes=10", headers={"X-Request-ID": "req-1"})
+    by_message = {line["message"]: line for line in json_logs.lines}
+    assert by_message["querying telemetry"]["request_id"] == "req-1"
+    access = by_message["request completed"]
+    assert response.status_code == 200
+    assert access["request_id"] == "req-1"
+    assert (access["method"], access["path"], access["route"], access["status"]) == (
+        "GET",
+        "/api/v1/telemetry",
+        "/api/v1/telemetry",
+        200,
+    )
+    assert "window_minutes" not in json.dumps(access)  # query strings aren't logged
+
+
+def test_health_probes_are_not_access_logged(client, json_logs):
+    client.get("/api/v1/health")
+    assert not [line for line in json_logs.lines if line["message"] == "request completed"]
+
+
+def _requests_total(**labels: str) -> float:
+    return REGISTRY.get_sample_value("aegis_http_requests_total", labels) or 0.0
+
+
+def test_metrics_are_labelled_by_route_template_and_status(client, make_client, repo):
+    ok = {"method": "GET", "route": "/api/v1/events", "status": "200"}
+    denied = {"method": "GET", "route": "/api/v1/events", "status": "401"}
+    missing = {"method": "GET", "route": "unmatched", "status": "404"}
+    before = [_requests_total(**ok), _requests_total(**denied), _requests_total(**missing)]
+
+    client.get("/api/v1/events?limit=5&offset=10")
+    make_client(repo).get("/api/v1/events")  # no key
+    client.get("/api/v1/no-such-thing/123")
+
+    after = [_requests_total(**ok), _requests_total(**denied), _requests_total(**missing)]
+    assert [a - b for a, b in zip(after, before, strict=True)] == [1, 1, 1]
+
+
+def test_metrics_endpoint_is_open_and_in_prometheus_format(make_client, repo):
+    response = make_client(repo).get("/metrics")  # no API key
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "aegis_http_request_duration_seconds_bucket" in response.text
+    assert "/metrics" not in make_client(repo).get("/openapi.json").json()["paths"]
