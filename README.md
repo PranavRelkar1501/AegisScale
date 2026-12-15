@@ -6,16 +6,23 @@ model, executes mock predictive scale-outs, and streams everything into an
 interactive operator console.
 
 ```
-┌────────────┐   system-telemetry    ┌────────────────┐   raw points + forecasts   ┌────────────┐
-│  streamer   │ ────────────────────▶│ predictor daemon│ ─────────────────────────▶│  InfluxDB   │
-│ (aiokafka)  │      Redpanda        │ (sklearn + async)│   scaling events           │  2.7        │
-└────────────┘                       └────────────────┘                            └─────┬──────┘
-                                                                                          │ Flux
-                                                                                    ┌─────▼──────┐
-                                                                                    │ Streamlit   │
-                                                                                    │ dashboard   │
-                                                                                    └────────────┘
+┌────────────┐  system-telemetry  ┌──────────────────┐  telemetry, forecasts,  ┌──────────────┐
+│  streamer  │ ─────────────────▶ │ predictor daemon │  events, replicas       │   InfluxDB   │
+│ (aiokafka) │      Redpanda      │ (sklearn, async) │ ──────────────────────▶ │    2.7.12    │
+└────────────┘                    └──────────────────┘                         └──────┬───────┘
+                                                                          Flux        │
+                                                              ┌───────────────────────┤
+                                                       ┌──────▼──────┐         ┌──────▼──────┐
+                                                       │  Streamlit  │         │ FastAPI API │
+                                                       │  dashboard  │         │  /api/v1/*  │
+                                                       └─────────────┘         └─────────────┘
+
+   optional (profile "observability"): Prometheus scrapes /metrics on the API, daemon and streamer
 ```
+
+The design, its trade-offs and how it would scale are in
+[ARCHITECTURE.md](ARCHITECTURE.md); the reasoning behind each major choice
+is recorded in [docs/adr/](docs/adr/README.md).
 
 ## Prerequisites
 
@@ -244,7 +251,8 @@ be unique.
   wrapped in an exponential-backoff loop — 1 s, 2 s, 4 s, 8 s — for up to
   5 attempts before raising a fatal crash; compose additionally gates the
   Python services on Redpanda/InfluxDB health checks.
-* **Structured logging**: all three services log single-line JSON records via
+* **Structured logging**: every Python service (streamer, daemon, API,
+  dashboard) logs single-line JSON records via
   Python's native `logging` module — no `print` statements.
 * **Thread safety**: the replica registry is guarded by an `asyncio.Lock`;
   sliding-window reads snapshot the deque; all blocking InfluxDB I/O is
