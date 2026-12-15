@@ -10,7 +10,8 @@ COPY api/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY common/ ./common/
-COPY api/main.py api/schemas.py ./
+COPY api/aegis_api/ ./aegis_api/
+COPY api/main.py ./
 
 EXPOSE 8000
 
