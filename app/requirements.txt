@@ -36,7 +36,6 @@ certifi==2026.11.20 \
     --hash=sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e
     # via
     #   -c requirements.txt
-    #   influxdb-client
     #   requests
 charset-normalizer==3.5.3 \
     --hash=sha256:00edb7682962c596f774bfa126e6b6f885b7af2319f448d327591c284a482de8 \
@@ -238,12 +237,6 @@ idna==3.22 \
     # via
     #   -c requirements.txt
     #   requests
-influxdb-client==1.43.0 \
-    --hash=sha256:ae2614d891baed52c0ae8f6194a04ee5b1c6422f6061318a3639fe63b7671b25 \
-    --hash=sha256:f079e63018f521024118bc0141b6403c65506711e2e6e93500f8e69f1675dc38
-    # via
-    #   -c requirements.txt
-    #   -r app/requirements.in
 jinja2==3.1.6 \
     --hash=sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d \
     --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
@@ -792,7 +785,6 @@ python-dateutil==4.0.0 \
     --hash=sha256:d7295ff14fdc0f92f662100bfb6c551d160ca090f2939f1ec5b9794265c03f06
     # via
     #   -c requirements.txt
-    #   influxdb-client
     #   pandas
 python-dotenv==1.2.4 \
     --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc \
@@ -806,12 +798,6 @@ pytz==2026.6 \
     # via
     #   -c requirements.txt
     #   pandas
-reactivex==6.1.2 \
-    --hash=sha256:6823fff042f0bc6035c6f09b8de594deaabcca3ead6319ee1e4e28a948ea0e1c \
-    --hash=sha256:cf5abc2a69d12f941c0027bb27b58f47e9e3747277f0e3b18600e54e5a810ee3
-    # via
-    #   -c requirements.txt
-    #   influxdb-client
 referencing==0.37.0 \
     --hash=sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231 \
     --hash=sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8
@@ -824,6 +810,7 @@ requests==2.34.2 \
     --hash=sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
     # via
     #   -c requirements.txt
+    #   -r app/requirements.in
     #   streamlit
 rich==13.9.4 \
     --hash=sha256:439594978a49a09530cff7ebc4b5c7103ef57baf48d5ea3184f21d9a2befa098 \
@@ -964,12 +951,6 @@ rpds-py==2026.9.1 \
     #   -c requirements.txt
     #   jsonschema
     #   referencing
-setuptools==84.2.1 \
-    --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
-    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
-    # via
-    #   -c requirements.txt
-    #   influxdb-client
 smmap==5.0.3 \
     --hash=sha256:4d9debb8b99007ae47165abc08670bd74cb74b5227dda7f643eccc4e9eb5642c \
     --hash=sha256:c106e05d5a61449cf6ba9a1e650227ecfb141590d2a98412103ff35d89fc7b2f
@@ -1050,7 +1031,6 @@ typing-extensions==4.16.0 \
     #   altair
     #   pydantic
     #   pydantic-core
-    #   reactivex
     #   referencing
     #   streamlit
 tzdata==2026.6 \
@@ -1065,7 +1045,6 @@ urllib3==2.8.1 \
     --hash=sha256:e7d3300530d62cdca7358781619e2d9ec169098e948ec0a2c5bef45b652f6b95
     # via
     #   -c requirements.txt
-    #   influxdb-client
     #   requests
 watchdog==4.0.2 \
     --hash=sha256:0b4359067d30d5b864e09c8597b112fe0a0a59321a0f331498b013fb097406b4 \

@@ -1,6 +1,6 @@
 # 0010. The dashboard reads InfluxDB directly
 
-**Status:** Accepted for now; revisit when access control matters
+**Status:** Superseded by [0011](0011-dashboard-reads-through-the-api.md)
 
 ## Context
 

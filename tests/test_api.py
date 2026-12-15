@@ -15,9 +15,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from api_fakes import KEY, FakeRepository, api_settings
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
-from pydantic import SecretStr
 
 from aegis_api.app import create_app
 from aegis_api.controls import ControlsRow
@@ -25,7 +25,6 @@ from aegis_api.dependencies import get_now
 from aegis_api.repository import EventQuery
 from aegis_api.schemas import (
     ForecastPoint,
-    OperatorControls,
     ReplicaState,
     ScalingEvent,
     ServiceName,
@@ -34,64 +33,8 @@ from aegis_api.schemas import (
 from aegis_api.security import API_KEY_HEADER
 from common.constants import DEFAULT_ALPHA, DEFAULT_AUTO_SCALING
 from common.logs import JsonLogFormatter
-from common.settings import ApiSettings
 
-KEY = "test-api-key"
 T0 = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
-
-
-class FakeRepository:
-    def __init__(self) -> None:
-        self.healthy = True
-        self.telemetry_rows: list[TelemetryPoint] = []
-        self.forecast_rows: list[ForecastPoint] = []
-        self.replica_rows: list[ReplicaState] = []
-        self.event_rows: list[ScalingEvent] = []
-        self.controls: list[ControlsRow] = []
-        self.calls: list[tuple[str, Any]] = []
-        self.written: list[OperatorControls] = []
-        self.closed = False
-
-    async def ping(self) -> bool:
-        return self.healthy
-
-    async def telemetry(self, service, window_minutes):
-        self.calls.append(("telemetry", (service, window_minutes)))
-        return self.telemetry_rows
-
-    async def latest_forecasts(self, service):
-        self.calls.append(("forecasts", service))
-        return self.forecast_rows
-
-    async def latest_replicas(self, service):
-        self.calls.append(("replicas", service))
-        return self.replica_rows
-
-    async def events(self, query: EventQuery):
-        self.calls.append(("events", query))
-        return self.event_rows
-
-    async def controls_rows(self):
-        return self.controls
-
-    async def write_controls(self, controls: OperatorControls) -> None:
-        self.written.append(controls)
-
-    async def close(self) -> None:
-        self.closed = True
-
-
-def _settings(api_key: str = KEY) -> ApiSettings:
-    # model_construct skips validation, so a test can build the empty-key
-    # config that ApiSettings() itself rejects.
-    return ApiSettings.model_construct(
-        influx_url="http://unused",
-        influx_token=SecretStr("unused"),
-        influx_org="o",
-        raw_bucket="raw",
-        events_bucket="events",
-        api_key=SecretStr(api_key),
-    )
 
 
 @pytest.fixture
@@ -114,7 +57,7 @@ def make_client() -> Iterator[MakeClient]:
     def build(
         repo: FakeRepository, *, headers: dict[str, Any] | None = None, api_key: str = KEY
     ) -> TestClient:
-        app = create_app(_settings(api_key), repository=repo)
+        app = create_app(api_settings(api_key), repository=repo)
         app.dependency_overrides[get_now] = lambda: T0
         clients.append(TestClient(app, headers=headers))
         return clients[-1]
@@ -315,12 +258,43 @@ def test_put_controls_writes_both_fields_and_echoes_them(client, repo):
         "auto_scaling": False,
         "updated_at": "2026-07-19T12:00:00Z",
     }
-    assert repo.written == [OperatorControls(alpha=0.5, auto_scaling=False, updated_at=T0)]
+    assert repo.written == [ControlsRow(time=T0, alpha=0.5, auto_scaling=False)]
 
 
 @pytest.mark.parametrize("body", [{"alpha": 1.5, "auto_scaling": True}, {"alpha": 0.5}])
 def test_put_controls_rejects_invalid_bodies_without_writing(client, repo, body):
     assert client.put("/api/v1/controls", json=body).status_code == 422
+    assert repo.written == []
+
+
+def test_patch_controls_writes_only_the_given_field(client, repo):
+    # The stored auto_scaling must survive an alpha-only change: writing
+    # both fields is how a stale dashboard tab used to revert it.
+    repo.controls = [ControlsRow(time=T0.replace(hour=9), alpha=0.3, auto_scaling=False)]
+    response = client.patch("/api/v1/controls", json={"alpha": 0.6})
+    assert response.status_code == 200
+    assert repo.written == [ControlsRow(time=T0, alpha=0.6, auto_scaling=None)]
+    assert response.json() == {
+        "alpha": 0.6,
+        "auto_scaling": False,
+        "updated_at": "2026-07-19T12:00:00Z",
+    }
+
+
+def test_patch_controls_toggle_only_keeps_default_alpha(client, repo):
+    response = client.patch("/api/v1/controls", json={"auto_scaling": False})
+    assert response.status_code == 200
+    assert repo.written == [ControlsRow(time=T0, alpha=None, auto_scaling=False)]
+    assert response.json()["alpha"] == DEFAULT_ALPHA
+    assert response.json()["auto_scaling"] is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"alpha": None, "auto_scaling": None}, {"alpha": 1.5}, {"auto_scaling": "maybe"}],
+)
+def test_patch_controls_rejects_empty_or_invalid_bodies_without_writing(client, repo, body):
+    assert client.patch("/api/v1/controls", json=body).status_code == 422
     assert repo.written == []
 
 
@@ -334,12 +308,15 @@ PROTECTED = [
     ("GET", "/api/v1/events"),
     ("GET", "/api/v1/controls"),
     ("PUT", "/api/v1/controls"),
+    ("PATCH", "/api/v1/controls"),
 ]
 
 
 def _call(c: TestClient, method: str, path: str):
     if method == "PUT":
         return c.put(path, json={"alpha": 0.5, "auto_scaling": True})
+    if method == "PATCH":
+        return c.patch(path, json={"alpha": 0.5})
     return c.get(path)
 
 

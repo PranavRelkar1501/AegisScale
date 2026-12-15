@@ -24,7 +24,7 @@ COPY --from=deps /opt/venv /opt/venv
 WORKDIR /srv
 # Source stays root-owned: the service can read its code but not modify it.
 COPY common/ ./common/
-COPY app/ui.py ./
+COPY app/ui.py app/api_client.py ./
 USER 10001
 EXPOSE 8501
 CMD ["streamlit", "run", "ui.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]

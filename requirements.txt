@@ -515,7 +515,6 @@ influxdb-client==1.43.0 \
     --hash=sha256:f079e63018f521024118bc0141b6403c65506711e2e6e93500f8e69f1675dc38
     # via
     #   -r api/requirements.in
-    #   -r app/requirements.in
     #   -r daemon/requirements.in
 iniconfig==2.3.1 \
     --hash=sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960 \
@@ -1444,7 +1443,9 @@ referencing==0.37.0 \
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0 \
     --hash=sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
-    # via streamlit
+    # via
+    #   -r app/requirements.in
+    #   streamlit
 rich==13.9.4 \
     --hash=sha256:439594978a49a09530cff7ebc4b5c7103ef57baf48d5ea3184f21d9a2befa098 \
     --hash=sha256:6049d5e6ec054bf2779ab3358186963bac2ea89175919d699e378b99738c2a90

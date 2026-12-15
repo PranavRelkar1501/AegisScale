@@ -1,142 +1,218 @@
 """Tests for the Streamlit dashboard in app/ui.py.
 
 Uses Streamlit's AppTest harness, which runs the real script headlessly.
-InfluxDBClient is replaced with an in-memory fake, so no database is needed.
+The dashboard's HTTP session is replaced by FastAPI's TestClient around the
+real API app with an in-memory repository, so each test runs the whole
+path the dashboard depends on: ui.py -> api_client.py -> API routes,
+schemas and auth -> repository. No network, no database.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
-import pandas as pd
 import pytest
+import requests
 import streamlit as st
+from api_fakes import FakeRepository, build_app
 from conftest import REPO_ROOT
+from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 
+from aegis_api.controls import ControlsRow
+from aegis_api.schemas import ReplicaState, ScalingEvent, TelemetryPoint
+
 UI_SCRIPT = str(REPO_ROOT / "app" / "ui.py")
+T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
-class _FakeInflux:
-    """Answers operator_controls queries from ``stored``; everything else is empty.
+class _Down:
+    """An HTTP session for an API that can't be reached."""
 
-    ``stored`` is one row (dict) or several pivoted rows (list of dicts, each
-    with its own ``_time``), mirroring what last() |> pivot() returns.
-    """
+    def get(self, url: str, **_: Any) -> Any:
+        raise requests.ConnectionError(f"cannot connect to {url}")
 
-    def __init__(self, stored: dict[str, Any] | list[dict[str, Any]] | None) -> None:
-        self.stored = stored
-        self.writes: list[Any] = []
-
-    # InfluxDBClient(url=..., token=..., ...) -> this instance
-    def __call__(self, *args: Any, **kwargs: Any) -> _FakeInflux:
-        return self
-
-    def query_api(self) -> _FakeInflux:
-        return self
-
-    def write_api(self, *args: Any, **kwargs: Any) -> _FakeInflux:
-        return self
-
-    def query_data_frame(self, flux: str) -> pd.DataFrame:
-        if "operator_controls" in flux and self.stored is not None:
-            if isinstance(self.stored, list):
-                return pd.DataFrame(self.stored)
-            return pd.DataFrame([{"_time": datetime(2026, 12, 1, tzinfo=UTC), **self.stored}])
-        return pd.DataFrame()
-
-    def write(self, *, bucket: str, record: Any) -> None:
-        self.writes.append(record)
+    patch = get
 
 
 @pytest.fixture(autouse=True)
 def _clear_streamlit_cache():
-    # influx_client() is st.cache_resource'd; don't leak a fake between tests.
+    # api() is st.cache_resource'd; don't leak a session between tests.
     st.cache_resource.clear()
     yield
     st.cache_resource.clear()
 
 
-def _run(fake: _FakeInflux) -> AppTest:
-    with patch("influxdb_client.InfluxDBClient", fake):
-        at = AppTest.from_file(UI_SCRIPT, default_timeout=30).run()
+@pytest.fixture
+def repo() -> FakeRepository:
+    return FakeRepository()
+
+
+@pytest.fixture
+def http(repo: FakeRepository) -> Iterator[TestClient]:
+    client = TestClient(build_app(repo, now=T0))
+    yield client
+    client.close()
+
+
+@contextmanager
+def dashboard(session: Any) -> Iterator[AppTest]:
+    """The dashboard script, its API calls served by ``session``."""
+    with patch("requests.Session", return_value=session):
+        yield AppTest.from_file(UI_SCRIPT, default_timeout=30)
+
+
+def _run(session: Any) -> AppTest:
+    with dashboard(session) as at:
+        at.run()
     assert not at.exception
     return at
 
 
-def test_opening_dashboard_does_not_write_controls():
+# --------------------------------------------------------------------------
+# Operator controls
+# --------------------------------------------------------------------------
+def test_opening_dashboard_does_not_write_controls(http, repo):
     # Regression: every new browser session used to write the widget
     # defaults (alpha=0.30, auto=True), clobbering values set via the API.
-    fake = _FakeInflux(stored={"alpha": 0.65, "auto_scaling": False})
-    _run(fake)
-    assert fake.writes == []
+    repo.controls = [ControlsRow(time=T0, alpha=0.65, auto_scaling=False)]
+    _run(http)
+    assert repo.written == []
 
 
-def test_widgets_are_seeded_from_stored_controls():
-    fake = _FakeInflux(stored={"alpha": 0.65, "auto_scaling": False})
-    at = _run(fake)
+def test_widgets_are_seeded_from_stored_controls(http, repo):
+    repo.controls = [ControlsRow(time=T0, alpha=0.65, auto_scaling=False)]
+    at = _run(http)
     assert at.slider(key="alpha").value == pytest.approx(0.65)
     assert at.toggle(key="auto_scaling").value is False
 
 
-def test_widgets_fall_back_to_defaults_when_nothing_stored():
-    fake = _FakeInflux(stored=None)
-    at = _run(fake)
+def test_widgets_fall_back_to_defaults_when_nothing_stored(http, repo):
+    at = _run(http)
     assert at.slider(key="alpha").value == pytest.approx(0.30)
     assert at.toggle(key="auto_scaling").value is True
-    assert fake.writes == []
+    assert repo.written == []
 
 
-def test_moving_the_slider_writes_only_alpha_once():
-    fake = _FakeInflux(stored={"alpha": 0.65, "auto_scaling": False})
-    with patch("influxdb_client.InfluxDBClient", fake):
-        at = AppTest.from_file(UI_SCRIPT, default_timeout=30).run()
-        at.slider(key="alpha").set_value(0.9).run()
-        at.run()  # an unrelated rerun must not write again
-    assert not at.exception
-    assert len(fake.writes) == 1
-    line = fake.writes[0].to_line_protocol()
-    assert "alpha=0.9" in line
-    # Regression: writing both fields let a stale tab revert auto_scaling
-    # after someone else changed it.
-    assert "auto_scaling" not in line
-
-
-def test_flipping_the_toggle_writes_only_auto_scaling():
-    fake = _FakeInflux(stored={"alpha": 0.65, "auto_scaling": False})
-    with patch("influxdb_client.InfluxDBClient", fake):
-        at = AppTest.from_file(UI_SCRIPT, default_timeout=30).run()
-        at.toggle(key="auto_scaling").set_value(True).run()
-    assert not at.exception
-    assert len(fake.writes) == 1
-    line = fake.writes[0].to_line_protocol()
-    assert "auto_scaling=true" in line
-    assert "alpha" not in line
-
-
-def test_widgets_merge_fields_written_at_different_times():
-    # After per-field writes, last() |> pivot() returns one row per field.
-    fake = _FakeInflux(
-        stored=[
-            {"_time": datetime(2026, 12, 1, 10, tzinfo=UTC), "alpha": None, "auto_scaling": False},
-            {"_time": datetime(2026, 12, 1, 11, tzinfo=UTC), "alpha": 0.55, "auto_scaling": None},
-        ]
-    )
-    at = _run(fake)
+def test_widgets_merge_fields_written_at_different_times(http, repo):
+    # After per-field writes, the latest alpha and the latest auto_scaling
+    # sit on different rows; the API merges them field by field.
+    repo.controls = [
+        ControlsRow(time=T0, auto_scaling=False),
+        ControlsRow(time=T0 + timedelta(hours=1), alpha=0.55),
+    ]
+    at = _run(http)
     assert at.slider(key="alpha").value == pytest.approx(0.55)
     assert at.toggle(key="auto_scaling").value is False
 
 
-def test_dashboard_logs_are_valid_json_even_with_quotes():
-    # Regression: the old %-format template broke on quotes in messages.
-    import json
-    import logging
+def test_moving_the_slider_patches_only_alpha_once(http, repo):
+    repo.controls = [ControlsRow(time=T0, alpha=0.65, auto_scaling=False)]
+    with dashboard(http) as at:
+        at.run()
+        at.slider(key="alpha").set_value(0.9).run()
+        at.run()  # an unrelated rerun must not write again
+    assert not at.exception
+    # Regression: writing both fields let a stale tab revert auto_scaling
+    # after someone else changed it.
+    assert repo.written == [ControlsRow(time=T0, alpha=0.9, auto_scaling=None)]
 
-    fake = _FakeInflux(stored=None)
-    with patch("influxdb_client.InfluxDBClient", fake):
-        at = AppTest.from_file(UI_SCRIPT, default_timeout=30).run()
+
+def test_flipping_the_toggle_patches_only_auto_scaling(http, repo):
+    repo.controls = [ControlsRow(time=T0, alpha=0.65, auto_scaling=False)]
+    with dashboard(http) as at:
+        at.run()
+        at.toggle(key="auto_scaling").set_value(True).run()
+    assert not at.exception
+    assert repo.written == [ControlsRow(time=T0, alpha=None, auto_scaling=True)]
+
+
+# --------------------------------------------------------------------------
+# Panels
+# --------------------------------------------------------------------------
+def test_panels_render_data_served_by_the_api(http, repo):
+    repo.telemetry_rows = [
+        TelemetryPoint(
+            time=T0 + timedelta(seconds=s),
+            service_name="order-api",
+            cpu_percentage=40.0 + s,
+            ram_percentage=50.0,
+            requests_per_second=300.0,
+        )
+        for s in range(3)
+    ]
+    repo.replica_rows = [ReplicaState(time=T0, service_name="order-api", active_replica_count=5)]
+    repo.event_rows = [
+        ScalingEvent(
+            time=T0,
+            event_id="evt_flash_sale",
+            target_service="order-api",
+            scaling_action="SCALE_OUT",
+            trigger_timestamp=T0.isoformat(),
+            predicted_breach_time=T0.isoformat(),
+            metric_context="RPS projected at 990, exceeding threshold 901",
+            replicas_before=2,
+            replicas_after=5,
+            system_status="EXECUTED_SUCCESSFULLY",
+        )
+    ]
+    at = _run(http)
+    markdown = "\n".join(m.value for m in at.markdown)
+    assert "🟩" * 5 in markdown  # replica card for order-api
+    assert "evt_flash_sale" in markdown  # root-cause feed
+    assert "Waiting for telemetry" not in "\n".join(i.value for i in at.info)
+    assert not at.warning
+    # The panels read through the API, filtered server side.
+    assert ("telemetry", (None, 5)) in repo.calls
+    statuses = {call[1].status for call in repo.calls if call[0] == "events"}
+    assert {None, "PENDING_MOCK_SCALE_OUT"} <= statuses
+
+
+def test_unreachable_api_degrades_instead_of_crashing():
+    at = _run(_Down())
+    # Defaults are shown, flagged as such, and each panel says why it's empty.
+    assert at.slider(key="alpha").value == pytest.approx(0.30)
+    assert any("default knobs" in c.value for c in at.sidebar.caption)
+    assert any("Can't reach the AegisScale API" in w.value for w in at.warning)
+
+
+def test_controls_are_seeded_once_the_api_comes_back(http, repo):
+    repo.controls = [ControlsRow(time=T0, alpha=0.65, auto_scaling=False)]
+    session = _Down()
+    with dashboard(session) as at:
+        at.run()
+        assert at.slider(key="alpha").value == pytest.approx(0.30)
+        # The cached client holds this session; bring "the API" back.
+        session.get = http.get  # type: ignore[method-assign]
+        at.run()
+    assert not at.exception
+    assert at.slider(key="alpha").value == pytest.approx(0.65)
+    assert not any("default knobs" in c.value for c in at.sidebar.caption)
+
+
+def test_a_failed_save_is_reported_to_the_operator(http, repo):
+    with dashboard(http) as at:
+        at.run()
+        http.patch = _Down().patch  # type: ignore[method-assign]
+        at.slider(key="alpha").set_value(0.9).run()
+    assert not at.exception
+    assert repo.written == []
+    assert any("not saved" in t.value for t in at.toast)
+
+
+# --------------------------------------------------------------------------
+# Logging
+# --------------------------------------------------------------------------
+def test_dashboard_logs_are_valid_json_even_with_quotes(http):
+    # Regression: the old %-format template broke on quotes in messages.
+    with dashboard(http) as at:
+        at.run()
         at.run()  # a rerun must not attach a second handler
     logger = logging.getLogger("dashboard")
     assert len(logger.handlers) == 1
@@ -146,10 +222,10 @@ def test_dashboard_logs_are_valid_json_even_with_quotes():
         logging.ERROR,
         __file__,
         1,
-        'Flux query failed: unexpected token "}"\nat line 3',
+        'API request failed: unexpected token "}"\nat line 3',
         None,
         None,
     )
     parsed = json.loads(logger.handlers[0].format(record))
-    assert parsed["message"] == 'Flux query failed: unexpected token "}"\nat line 3'
+    assert parsed["message"] == 'API request failed: unexpected token "}"\nat line 3'
     assert parsed["level"] == "ERROR"

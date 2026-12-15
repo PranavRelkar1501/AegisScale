@@ -26,6 +26,8 @@ os.environ.setdefault("API_KEY", "test-api-key")
 sys.path.insert(0, str(REPO_ROOT))
 # The daemon's engine package sits next to its entrypoint (as in /srv).
 sys.path.insert(0, str(REPO_ROOT / "daemon"))
+# Likewise the dashboard's API client sits next to ui.py.
+sys.path.insert(0, str(REPO_ROOT / "app"))
 
 
 def _load(module_name: str, file_path: Path) -> ModuleType:
