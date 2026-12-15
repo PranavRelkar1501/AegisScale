@@ -294,6 +294,24 @@ mypy                                    # type check (files set in pyproject.tom
 pytest                                  # unit tests; warnings are errors
 ```
 
+The **integration suite** (`tests/integration/`) runs against the real
+stack: telemetry through Redpanda, forecasts from the daemon, results read
+back from InfluxDB through the API, plus the dashboard and Prometheus. It
+checks that a flash sale produces a scale-out that goes PENDING ->
+EXECUTED, that the memory leak raises an alert without scaling, and the
+auth, request-id and metrics surfaces. It is opt-in:
+
+```bash
+docker compose --profile observability up -d --build --wait
+set -a; source .env; set +a
+pytest -m integration            # ~15 s on a fresh stack; restores operator controls
+```
+
+Assertions poll for a condition (`eventually(...)`) rather than sleeping a
+fixed time, so the suite is as fast as the system and fails with a message
+naming what never happened. Point it elsewhere with `AEGIS_API_URL`,
+`AEGIS_DASHBOARD_URL` and `AEGIS_PROMETHEUS_URL`.
+
 Dependencies are declared in `requirements.in` files and locked into
 `requirements.txt` with exact versions and hashes for every package,
 transitive ones included. The root `requirements.in` is the dev
@@ -319,7 +337,7 @@ pull request:
 | Lint & format | `ruff check` (incl. bugbear, bandit, async pitfalls), `ruff format --check`, and that the dependency locks are current |
 | Type check | `mypy` with `disallow_untyped_defs` and the pydantic plugin |
 | Unit tests | `pytest`, with warnings treated as errors |
-| Build images | `docker compose config`, `docker compose build`, then imports each entrypoint inside its image and asserts it isn't running as root |
+| Images & integration | `docker compose build`; imports each entrypoint inside its image as non-root; then starts the whole stack with `up --wait` and runs the integration suite against it (service logs are printed on failure) |
 
 To make `git blame` skip the formatting-only commit locally, run
 `git config blame.ignoreRevsFile .git-blame-ignore-revs` (GitHub does this automatically).

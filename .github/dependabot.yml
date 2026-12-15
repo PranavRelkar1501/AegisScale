@@ -10,6 +10,12 @@ updates:
     groups:
       python-base-image:
         patterns: ["*"]
+    # Only patch releases and digest refreshes of the pinned 3.11 line.
+    # Moving to a new Python minor (3.11 -> 3.12+) changes the runtime the
+    # locks were resolved for, so it is a deliberate change, not a bot bump.
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: docker-compose
     directory: "/"
