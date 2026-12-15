@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import signal
 import time
 import uuid
@@ -44,18 +43,19 @@ from common.constants import (
 from common.influx import connect_influx as _connect_influx
 from common.logs import configure_logging
 from common.retry import retry_with_backoff
+from common.settings import DaemonSettings
 
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
 
-KAFKA_BOOTSTRAP: Final[str] = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "redpanda:29092")
-TELEMETRY_TOPIC: Final[str] = os.getenv("TELEMETRY_TOPIC", "system-telemetry")
-INFLUX_URL: Final[str] = os.getenv("INFLUX_URL", "http://influxdb:8086")
-INFLUX_TOKEN: Final[str] = os.getenv("INFLUX_TOKEN", "local-dev-super-secret-token")
-INFLUX_ORG: Final[str] = os.getenv("INFLUX_ORG", "autoscaler-org")
-RAW_BUCKET: Final[str] = os.getenv("RAW_BUCKET", "telemetry_raw")
-EVENTS_BUCKET: Final[str] = os.getenv("EVENTS_BUCKET", "autoscaling_events")
+settings = DaemonSettings()
+KAFKA_BOOTSTRAP: Final[str] = settings.kafka_bootstrap_servers
+TELEMETRY_TOPIC: Final[str] = settings.telemetry_topic
+INFLUX_URL: Final[str] = settings.influx_url
+INFLUX_ORG: Final[str] = settings.influx_org
+RAW_BUCKET: Final[str] = settings.raw_bucket
+EVENTS_BUCKET: Final[str] = settings.events_bucket
 
 WINDOW_SECONDS: Final[float] = 60.0
 PREDICTION_INTERVAL_S: Final[float] = 5.0
@@ -195,7 +195,10 @@ async def connect_consumer() -> AIOKafkaConsumer:
 
 async def connect_influx() -> InfluxDBClient:
     return await _connect_influx(
-        url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG, logger=logger
+        url=INFLUX_URL,
+        token=settings.influx_token.get_secret_value(),
+        org=INFLUX_ORG,
+        logger=logger,
     )
 
 

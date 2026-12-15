@@ -38,19 +38,26 @@ docker run hello-world   # should print "Hello from Docker!"
 ## Quick start
 
 ```bash
+cp .env.example .env     # then change the secrets in .env
 docker compose up --build
 ```
+
+Secrets (InfluxDB admin password and token, API key) live only in `.env`,
+which is gitignored. Compose refuses to start if one is missing.
 
 Then open:
 
 | Surface | URL | Credentials |
 |---|---|---|
 | Monitoring dashboard | http://localhost:8501 | — |
-| InfluxDB UI (optional) | http://localhost:8086 | `admin` / `local-admin-pass`, token `local-dev-super-secret-token` |
+| InfluxDB UI (optional) | http://localhost:8086 | `INFLUX_ADMIN_USER` / `INFLUX_ADMIN_PASSWORD` from `.env` |
+| REST API docs | http://localhost:8000/docs | `X-API-Key: <API_KEY from .env>` |
 
-The first flash-sale anomaly lands ~5 minutes after boot (order-api), the
-first memory-leak cycle ~7 minutes in (auth-service). Within the first minute
-you will already see live telemetry and forecast vectors.
+Both anomalies start as soon as the streamer boots: order-api's flash sale
+covers the first 60 s of every 5-minute cycle, and auth-service's memory
+leak climbs for the first 5 minutes of every 7-minute cycle. Expect live
+telemetry, forecast vectors and the first scaling events within about a
+minute. (Restarting the streamer restarts both schedules.)
 
 ## Services
 
@@ -82,7 +89,8 @@ dashboard reads. Interactive OpenAPI docs are at http://localhost:8000/docs.
 Every endpoint except `/health` requires an `X-API-Key` header:
 
 ```bash
-curl -H "X-API-Key: local-dev-api-key" http://localhost:8000/api/v1/replicas
+set -a; source .env; set +a     # load API_KEY into this shell
+curl -H "X-API-Key: $API_KEY" http://localhost:8000/api/v1/replicas
 ```
 
 `API_KEY` has no built-in default: the service refuses to start without
@@ -208,6 +216,8 @@ be unique.
 | Port 8501 or 8086 already in use | Change the left side of the port mapping in `docker-compose.yml`, e.g. `"8502:8501"`. |
 | Dashboard says "Waiting for telemetry…" for > 2 min | `docker compose logs streamer daemon` — the backoff/retry logs identify which connection is failing. |
 | `streamer`/`daemon` exit at boot | They crash-exit after 5 failed connection attempts by design; `restart: unless-stopped` relaunches them — this self-heals once Redpanda/InfluxDB finish booting. |
+| `required variable ... is missing a value` | No `.env` yet: `cp .env.example .env`. |
+| daemon/API log `unauthorized` from InfluxDB after editing `INFLUX_TOKEN` | InfluxDB only applies the token on first boot. Put the old value back, or reset the data with `docker compose down -v`. |
 | Want a totally clean slate | `docker compose down -v && docker compose up --build` |
 
 ## Development

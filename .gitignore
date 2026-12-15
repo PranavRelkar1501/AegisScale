@@ -12,7 +12,9 @@ env/
 
 # Docker Compose local state (named volumes live in Docker itself, not here)
 *.env
+.env
 .env.local
+!.env.example
 
 # Editor / tool local config
 .claude/

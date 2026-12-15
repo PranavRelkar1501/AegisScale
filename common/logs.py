@@ -34,11 +34,15 @@ def json_stream_handler() -> logging.Handler:
     return handler
 
 
-def configure_logging(name: str, *, quiet: Iterable[str] = ()) -> logging.Logger:
+def configure_logging(
+    name: str, *, quiet: Iterable[str] = (), adopt: Iterable[str] = ()
+) -> logging.Logger:
     """Route all logging (root logger) through the JSON formatter.
 
     For the long-running services that own their process. ``quiet`` names
-    chatty third-party loggers to raise to WARNING.
+    chatty third-party loggers to raise to WARNING. ``adopt`` names loggers
+    that a framework gave their own handlers (e.g. uvicorn's): those are
+    removed and the records propagate to the JSON root handler instead.
     """
     root = logging.getLogger()
     root.handlers.clear()
@@ -46,4 +50,8 @@ def configure_logging(name: str, *, quiet: Iterable[str] = ()) -> logging.Logger
     root.setLevel(logging.INFO)
     for noisy in quiet:
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    for framework_logger in adopt:
+        adopted = logging.getLogger(framework_logger)
+        adopted.handlers.clear()
+        adopted.propagate = True
     return logging.getLogger(name)
