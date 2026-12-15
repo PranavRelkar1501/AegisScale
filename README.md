@@ -228,14 +228,30 @@ fitting, confidence gating, anomaly ramps) is unit-tested outside Docker:
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pytest
+pre-commit install          # run the checks below on every commit
+
+ruff check . && ruff format --check .   # lint + formatting
+mypy                                    # type check (files set in pyproject.toml)
+pytest                                  # unit tests; warnings are errors
 ```
 
-`requirements.txt` at the repo root is a consolidated dev environment for
-running tests and quick syntax checks locally; each service's own
-`requirements.txt` is what actually ships in its container image. CI
-(`.github/workflows/ci.yml`) runs the same `pytest` suite plus a compile
-check on every push.
+`requirements.txt` at the repo root is a consolidated dev environment
+(including the pinned ruff, mypy and pre-commit versions); each service's
+own `requirements.txt` is what actually ships in its container image. All
+tool configuration lives in `pyproject.toml`.
+
+CI (`.github/workflows/ci.yml`) runs four parallel jobs on every push and
+pull request:
+
+| Job | What it checks |
+|---|---|
+| Lint & format | `ruff check` (incl. bugbear, bandit, async pitfalls) and `ruff format --check` |
+| Type check | `mypy` with `disallow_untyped_defs` and the pydantic plugin |
+| Unit tests | `pytest`, with warnings treated as errors |
+| Build images | `docker compose config`, `docker compose build`, then imports each entrypoint inside its image |
+
+To make `git blame` skip the formatting-only commit locally, run
+`git config blame.ignoreRevsFile .git-blame-ignore-revs` (GitHub does this automatically).
 
 Code shared by every service lives in `common/`: the service list,
 control defaults and event-status names (`constants.py`), JSON logging
