@@ -196,6 +196,14 @@ def test_influx_store_routes_records_to_the_right_buckets():
 # --------------------------------------------------------------------------
 # Prometheus metrics adapter
 # --------------------------------------------------------------------------
+def test_actuation_failure_counters_exist_at_zero_for_every_service():
+    registry = CollectorRegistry()
+    PrometheusMetrics(registry)
+    for service in ("auth-service", "payment-gateway", "order-api"):
+        labels = {"service": service, "action": "SCALE_OUT", "status": "ACTUATION_FAILED"}
+        assert registry.get_sample_value("aegis_daemon_scaling_events_total", labels) == 0
+
+
 def test_store_failure_counters_exist_at_zero_before_any_failure():
     # Otherwise the first failure creates the series at 1, increase() sees one
     # sample, and the AegisStoreWritesFailing alert never fires for it.
