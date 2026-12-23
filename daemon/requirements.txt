@@ -360,4 +360,5 @@ urllib3==2.8.1 \
     --hash=sha256:e7d3300530d62cdca7358781619e2d9ec169098e948ec0a2c5bef45b652f6b95
     # via
     #   -c requirements.txt
+    #   -r daemon/requirements.in
     #   influxdb-client

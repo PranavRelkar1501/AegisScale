@@ -3,7 +3,8 @@
 Consumes telemetry from Redpanda, keeps a trailing 60 s window per service,
 and every 5 s fits a linear model per metric to forecast T+15 minutes.
 Confident projected breaches (R² above the operator-tunable gate) become
-scaling events in InfluxDB and a mock scale-out in a replica registry.
+scaling events in InfluxDB, applied by an actuator: simulated by default,
+or real Deployments through the Kubernetes API (ACTUATOR=kubernetes).
 
 The engine lives in the ``autoscaler`` package (see its __init__ for the
 layers). This file is the only place that reads configuration and picks
@@ -18,6 +19,8 @@ import signal
 from autoscaler.adapters.influx import InfluxStore
 from autoscaler.adapters.kafka import KafkaTelemetrySource
 from autoscaler.adapters.prometheus import PrometheusMetrics
+from autoscaler.adapters.simulated import SimulatedActuator
+from autoscaler.ports import Actuator
 from autoscaler.service import EngineConfig, PredictorDaemon
 from common.constants import SERVICES
 from common.influx import connect_influx
@@ -55,7 +58,18 @@ async def main() -> None:
         metrics=metrics,
     )
 
-    daemon = PredictorDaemon(source, store, services=SERVICES, config=config, metrics=metrics)
+    actuator: Actuator
+    if settings.actuator == "kubernetes":
+        from autoscaler.adapters.kubernetes import KubernetesActuator
+
+        actuator = KubernetesActuator(settings.k8s_namespace)
+        logger.info("Actuator: Kubernetes Deployments in namespace %s", settings.k8s_namespace)
+    else:
+        actuator = SimulatedActuator(config.actuation_delay_s)
+
+    daemon = PredictorDaemon(
+        source, store, services=SERVICES, config=config, metrics=metrics, actuator=actuator
+    )
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, daemon.request_stop)

@@ -5,3 +5,5 @@ influxdb-client==1.43.0
 pydantic==2.7.1
 pydantic-settings==2.3.4
 prometheus-client==0.26.0
+# Kubernetes actuator (already pulled in by influxdb-client; named because we import it)
+urllib3==2.8.1
