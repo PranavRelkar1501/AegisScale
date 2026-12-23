@@ -32,6 +32,8 @@ jobs:
           scripts/lock.sh
           git diff --exit-code -- requirements.txt '*/requirements.txt' \
             || { echo "::error::Locks are stale: run scripts/lock.sh and commit the result"; exit 1; }
+      - name: Grafana dashboard matches its generator
+        run: python scripts/build_dashboard.py --check
 
   typecheck:
     name: Type check
@@ -72,6 +74,13 @@ jobs:
       - run: cp .env.example .env
       - name: Validate docker-compose.yml
         run: docker compose config --quiet
+      - name: Prometheus config and alert rules (promtool)
+        run: |
+          image=$(docker compose --profile observability config --images | grep prom/prometheus)
+          docker run --rm -v "$PWD/ops:/ops:ro" --entrypoint sh "$image" -c '
+            mkdir -p /tmp/p && cp /ops/prometheus.yml /tmp/p/ && cp /ops/prometheus-rules.yml /tmp/p/rules.yml &&
+            sed -i "s|/etc/prometheus/rules.yml|/tmp/p/rules.yml|" /tmp/p/prometheus.yml &&
+            promtool check config /tmp/p/prometheus.yml'
       - name: Build all service images
         run: docker compose build
       - name: Import every entrypoint inside its image, as non-root

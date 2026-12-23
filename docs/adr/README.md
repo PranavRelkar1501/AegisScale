@@ -24,6 +24,7 @@ superseded, so the history of the reasoning is kept.
 | [0009](0009-testing-strategy.md) | Test pyramid aligned with the ports; integration suite on the real stack | Accepted |
 | [0010](0010-dashboard-reads-influxdb-directly.md) | The dashboard reads InfluxDB directly | Superseded by 0011 |
 | [0011](0011-dashboard-reads-through-the-api.md) | The dashboard reads and writes through the API | Accepted |
+| [0012](0012-grafana-dashboards-and-alerts-as-code.md) | Grafana dashboard and Prometheus alerts as code, alerting on symptoms | Accepted |
 
 ## Template
 

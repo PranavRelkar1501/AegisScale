@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: aegisscale
+    folder: AegisScale
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false    # the JSON in git is the source of truth
+    options:
+      path: /etc/grafana/dashboards

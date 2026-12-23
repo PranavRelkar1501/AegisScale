@@ -1,0 +1,12 @@
+# Provisioned at startup: no clicking, and every environment gets the same setup.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus          # dashboards refer to this uid, so it must not change
+    type: prometheus
+    access: proxy            # Grafana's server queries Prometheus; the browser never does
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s       # the scrape interval: smallest step worth plotting

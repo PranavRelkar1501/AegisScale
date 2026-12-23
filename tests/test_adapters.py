@@ -196,6 +196,18 @@ def test_influx_store_routes_records_to_the_right_buckets():
 # --------------------------------------------------------------------------
 # Prometheus metrics adapter
 # --------------------------------------------------------------------------
+def test_store_failure_counters_exist_at_zero_before_any_failure():
+    # Otherwise the first failure creates the series at 1, increase() sees one
+    # sample, and the AegisStoreWritesFailing alert never fires for it.
+    registry = CollectorRegistry()
+    PrometheusMetrics(registry)
+    for operation in ("write_reading", "write_forecasts", "write_replica_state", "write_event"):
+        value = registry.get_sample_value(
+            "aegis_daemon_store_write_failures_total", {"operation": operation}
+        )
+        assert value == 0, operation
+
+
 def test_prometheus_metrics_export_engine_activity():
     registry = CollectorRegistry()  # isolated from the process-wide default
     m = PrometheusMetrics(registry)

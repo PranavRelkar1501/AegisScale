@@ -27,7 +27,7 @@ from .forecasting import (
     fit_forecast,
 )
 from .policy import Thresholds, decide, select_breach, should_alert
-from .ports import EngineMetrics, NullMetrics, Store, TelemetrySource
+from .ports import EngineMetrics, NullMetrics, Store, StoreOperation, TelemetrySource
 from .registry import ReplicaLimits, ReplicaRegistry
 
 logger = logging.getLogger(__name__)
@@ -222,7 +222,7 @@ class PredictorDaemon:
         await self._best_effort(self.store.write_event(executed), "write_event")
 
     # ---------------------------------------------------------------- helpers
-    async def _best_effort(self, write: Awaitable[None], operation: str) -> None:
+    async def _best_effort(self, write: Awaitable[None], operation: StoreOperation) -> None:
         """A failed write is logged, counted and skipped: one bad write to the
         store must not kill the loop that keeps forecasting for every service."""
         try:

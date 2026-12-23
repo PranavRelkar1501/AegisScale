@@ -1,0 +1,67 @@
+# Alert rules, evaluated by Prometheus every 15 s. Firing alerts show at
+# http://localhost:9090/alerts and on the Grafana dashboard. Routing them to
+# people (email, Slack, PagerDuty) is Alertmanager's job, not set up here.
+#
+# Each alert is about a symptom someone must act on, and says what to check.
+groups:
+  - name: aegisscale
+    rules:
+      - alert: AegisTargetDown
+        expr: up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.job }} is not answering Prometheus scrapes"
+          description: "Check `docker compose ps` and `docker compose logs {{ $labels.job }}`."
+
+      - alert: AegisDaemonStalled
+        # The process can be up while its loop is stuck: liveness is progress.
+        expr: time() - aegis_daemon_last_tick_timestamp_seconds > 30
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "No prediction tick for {{ $value | humanizeDuration }}"
+          description: "Forecasts and scaling decisions have stopped. Check Redpanda and the daemon logs."
+
+      - alert: AegisStreamerStalled
+        expr: time() - aegis_streamer_last_publish_timestamp_seconds > 30
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "No telemetry published for {{ $value | humanizeDuration }}"
+          description: "The daemon is forecasting on stale data. Check Redpanda reachability."
+
+      - alert: AegisApiErrorRateHigh
+        expr: |
+          sum(rate(aegis_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(aegis_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of API requests fail with 5xx"
+          description: "Usually InfluxDB: check GET /api/v1/health."
+
+      - alert: AegisApiSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(aegis_http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "API p95 latency is {{ $value | humanizeDuration }}"
+
+      - alert: AegisTelemetryDropped
+        expr: increase(aegis_daemon_readings_dropped_total[5m]) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Malformed telemetry is being dropped"
+          description: "A producer is sending messages that fail schema validation."
+
+      - alert: AegisStoreWritesFailing
+        expr: increase(aegis_daemon_store_write_failures_total[5m]) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Writes to InfluxDB are failing ({{ $labels.operation }})"
+          description: "Data is being skipped, so the dashboard and API will show gaps."

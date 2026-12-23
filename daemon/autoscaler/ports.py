@@ -10,9 +10,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from .domain import ControlsUpdate, Forecast, Metric, ScalingEvent, TelemetryReading
+
+# Every store write the engine makes. A closed set, so a typo is a type error
+# and the metrics adapter can create each failure counter at zero up front.
+StoreOperation = Literal["write_reading", "write_forecasts", "write_replica_state", "write_event"]
 
 
 class TelemetrySource(Protocol):
@@ -72,7 +76,7 @@ class EngineMetrics(Protocol):
 
     def tick_completed(self, duration_s: float) -> None: ...
 
-    def store_write_failed(self, operation: str) -> None: ...
+    def store_write_failed(self, operation: StoreOperation) -> None: ...
 
 
 class NullMetrics:
@@ -96,5 +100,5 @@ class NullMetrics:
     def tick_completed(self, duration_s: float) -> None:
         pass
 
-    def store_write_failed(self, operation: str) -> None:
+    def store_write_failed(self, operation: StoreOperation) -> None:
         pass

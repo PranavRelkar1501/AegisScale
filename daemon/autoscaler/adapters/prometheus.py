@@ -7,11 +7,13 @@ store operations), never ids or free text, so the series count stays fixed.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import get_args
 
 from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, Histogram
 from prometheus_client import start_http_server as _start_http_server
 
 from ..domain import Forecast, ScalingEvent
+from ..ports import StoreOperation
 
 LAST_TICK_METRIC = "aegis_daemon_last_tick_timestamp_seconds"
 
@@ -71,6 +73,12 @@ class PrometheusMetrics:
             ["operation"],
             registry=registry,
         )
+        # A labelled counter doesn't exist until its first inc(), and increase()
+        # needs two samples: the first failure would never fire the alert or
+        # show on the dashboard. Exporting every operation at 0 from the start
+        # fixes both.
+        for operation in get_args(StoreOperation):
+            self.store_failures.labels(operation)
 
     def reading_ingested(self, service: str) -> None:
         self.readings.labels(service).inc()
@@ -93,7 +101,7 @@ class PrometheusMetrics:
         self.tick_seconds.observe(duration_s)
         self.last_tick.set_to_current_time()
 
-    def store_write_failed(self, operation: str) -> None:
+    def store_write_failed(self, operation: StoreOperation) -> None:
         self.store_failures.labels(operation).inc()
 
     def serve(self, port: int) -> None:
