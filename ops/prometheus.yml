@@ -1,9 +1,13 @@
 # Scrape config for the optional Prometheus service:
 #   docker compose --profile observability up -d
-# then open http://localhost:9090 (try: rate(aegis_http_requests_total[1m])).
+# then open http://localhost:9090 (try: rate(aegis_http_requests_total[1m])),
+# or the Grafana dashboard at http://localhost:3000.
 global:
   scrape_interval: 5s      # matches the daemon's prediction tick
   evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/rules.yml   # ops/prometheus-rules.yml: alerts
 
 scrape_configs:
   - job_name: api
