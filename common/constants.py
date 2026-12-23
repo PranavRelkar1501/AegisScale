@@ -22,9 +22,13 @@ STATUS_PENDING_SCALE_OUT: Final[str] = "PENDING_MOCK_SCALE_OUT"
 STATUS_EXECUTED: Final[str] = "EXECUTED_SUCCESSFULLY"
 STATUS_PENDING_MANUAL: Final[str] = "PENDING_MANUAL_APPROVAL"
 STATUS_ANOMALY_LOGGED: Final[str] = "ANOMALY_LOGGED"
+# The actuator (e.g. the Kubernetes API) refused or didn't answer: the
+# replicas were NOT changed, and the registry was rolled back to match.
+STATUS_ACTUATION_FAILED: Final[str] = "ACTUATION_FAILED"
 SCALING_EVENT_STATUSES: Final[tuple[str, ...]] = (
     STATUS_PENDING_SCALE_OUT,
     STATUS_EXECUTED,
     STATUS_PENDING_MANUAL,
     STATUS_ANOMALY_LOGGED,
+    STATUS_ACTUATION_FAILED,
 )

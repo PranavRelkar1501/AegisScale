@@ -8,7 +8,7 @@ means writing one adapter and changing the composition root, not the engine.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
 from typing import Literal, Protocol
 
@@ -54,6 +54,28 @@ class Store(TelemetryStore, EventStore, ControlsSource, Protocol):
     """Everything the engine persists or reads; one backend may provide all."""
 
     async def close(self) -> None: ...
+
+
+class ActuationError(Exception):
+    """The replica change was not applied (refused, timed out, unreachable)."""
+
+
+class Actuator(Protocol):
+    """Applies replica decisions to something real.
+
+    The engine decides and keeps the bookkeeping (``ReplicaRegistry``); the
+    actuator only carries a decision out. Implementations: a simulation for
+    Docker Compose and tests, and the Kubernetes API (``adapters/kubernetes.py``).
+    """
+
+    async def current_replicas(self, services: Sequence[str]) -> dict[str, int]:
+        """Actual counts, for reconciling the registry at startup. Services the
+        actuator doesn't know are left out."""
+        ...
+
+    async def set_replicas(self, service: str, replicas: int) -> None:
+        """Apply the count, or raise ``ActuationError``. Idempotent."""
+        ...
 
 
 class EngineMetrics(Protocol):

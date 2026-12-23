@@ -1,4 +1,6 @@
-"""In-memory replica bookkeeping (the mock actuator)."""
+"""In-memory replica bookkeeping: what the engine believes each service runs.
+
+Applying the counts is the ``Actuator``'s job (see ``ports.py``)."""
 
 from __future__ import annotations
 
@@ -53,6 +55,25 @@ class ReplicaRegistry:
                 self._last_change[service] = self._clock()
                 return before, before - 1
             return None
+
+    async def restore(self, service: str, *, expected: int, count: int) -> bool:
+        """Undo a change the actuator failed to apply, so the registry never
+        claims replicas that don't exist. Compare-and-set: if the count moved
+        on since (another decision landed), that newer decision wins."""
+        async with self._lock:
+            if self._counts[service] != expected:
+                return False
+            self._counts[service] = count
+            return True
+
+    async def seed(self, counts: dict[str, int]) -> None:
+        """Adopt actual counts at startup (clamped to the limits), so a
+        restarted daemon doesn't forget a scale-out it made earlier."""
+        async with self._lock:
+            for service, count in counts.items():
+                if service in self._counts:
+                    lo, hi = self.limits.min_replicas, self.limits.max_replicas
+                    self._counts[service] = max(lo, min(hi, count))
 
     async def count(self, service: str) -> int:
         async with self._lock:
