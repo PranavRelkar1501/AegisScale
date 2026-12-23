@@ -15,8 +15,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from common.constants import STATUS_EXECUTED, STATUS_PENDING_SCALE_OUT
+from common.constants import STATUS_ACTUATION_FAILED, STATUS_EXECUTED, STATUS_PENDING_SCALE_OUT
 
+from .adapters.simulated import SimulatedActuator
 from .domain import METRICS, Forecast, Metric, OperatorControls, ScalingEvent, new_event_id
 from .forecasting import (
     FORECAST_HORIZON_S,
@@ -27,7 +28,15 @@ from .forecasting import (
     fit_forecast,
 )
 from .policy import Thresholds, decide, select_breach, should_alert
-from .ports import EngineMetrics, NullMetrics, Store, StoreOperation, TelemetrySource
+from .ports import (
+    ActuationError,
+    Actuator,
+    EngineMetrics,
+    NullMetrics,
+    Store,
+    StoreOperation,
+    TelemetrySource,
+)
 from .registry import ReplicaLimits, ReplicaRegistry
 
 logger = logging.getLogger(__name__)
@@ -40,7 +49,7 @@ class EngineConfig:
     horizon_s: float = FORECAST_HORIZON_S
     min_samples: int = MIN_SAMPLES_FOR_FIT
     alert_cooldown_s: float = 90.0
-    actuation_delay_s: float = 2.0  # mock PENDING -> EXECUTED latency
+    actuation_delay_s: float = 2.0  # SimulatedActuator's PENDING -> EXECUTED latency
     thresholds: Thresholds = field(default_factory=Thresholds)
     replicas: ReplicaLimits = field(default_factory=ReplicaLimits)
 
@@ -59,8 +68,10 @@ class PredictorDaemon:
         config: EngineConfig = EngineConfig(),
         clock: Callable[[], float] = time.monotonic,
         metrics: EngineMetrics | None = None,
+        actuator: Actuator | None = None,
     ) -> None:
         self.source = source
+        self.actuator: Actuator = actuator or SimulatedActuator(config.actuation_delay_s)
         self.store = store
         self.metrics: EngineMetrics = metrics or NullMetrics()
         self.services = tuple(services)
@@ -169,6 +180,9 @@ class PredictorDaemon:
                     scale_in[0],
                     scale_in[1],
                 )
+                self._spawn_background(
+                    self._apply_scale_in(service, *scale_in), name=f"scale-in-{service}"
+                )
 
     # ------------------------------------------------------------- actuation
     async def handle_breach(self, service: str, breach: Forecast) -> ScalingEvent:
@@ -216,10 +230,37 @@ class PredictorDaemon:
         return event
 
     async def _confirm(self, event: ScalingEvent) -> None:
-        await asyncio.sleep(self.config.actuation_delay_s)
+        """Apply the scale-out; record EXECUTED only once the actuator accepted it."""
+        try:
+            await self.actuator.set_replicas(event.service, event.replicas_after)
+        except ActuationError as err:
+            await self.registry.restore(
+                event.service, expected=event.replicas_after, count=event.replicas_before
+            )
+            failed = event.with_status(STATUS_ACTUATION_FAILED, _utcnow())
+            self.metrics.scaling_event(failed)
+            await self._best_effort(self.store.write_event(failed), "write_event")
+            logger.error("Scale-out %s not applied: %s", event.event_id, err)
+            return
         executed = event.with_status(STATUS_EXECUTED, _utcnow())
         self.metrics.scaling_event(executed)
         await self._best_effort(self.store.write_event(executed), "write_event")
+
+    async def _apply_scale_in(self, service: str, before: int, after: int) -> None:
+        try:
+            await self.actuator.set_replicas(service, after)
+        except ActuationError as err:
+            await self.registry.restore(service, expected=after, count=before)
+            logger.warning(
+                "Scale-in of %s not applied, keeping %d replicas: %s", service, before, err
+            )
+
+    async def reconcile(self) -> None:
+        """Start from what is actually running, not from the defaults."""
+        actual = await self.actuator.current_replicas(self.services)
+        if actual:
+            await self.registry.seed(actual)
+            logger.info("Replica counts reconciled from the actuator: %s", actual)
 
     # ---------------------------------------------------------------- helpers
     async def _best_effort(self, write: Awaitable[None], operation: StoreOperation) -> None:
@@ -261,6 +302,7 @@ class PredictorDaemon:
         only sees the stop flag when the *next* message arrives. With the
         streamer down that never happens, and shutdown hung until SIGKILL.
         """
+        await self.reconcile()
         tasks = [
             asyncio.create_task(self.ingest_loop(), name="ingest"),
             asyncio.create_task(self.prediction_loop(), name="predict"),

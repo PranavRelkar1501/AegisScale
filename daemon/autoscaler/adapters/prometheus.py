@@ -12,7 +12,9 @@ from typing import get_args
 from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, Histogram
 from prometheus_client import start_http_server as _start_http_server
 
-from ..domain import Forecast, ScalingEvent
+from common.constants import SERVICES, STATUS_ACTUATION_FAILED
+
+from ..domain import Action, Forecast, ScalingEvent
 from ..ports import StoreOperation
 
 LAST_TICK_METRIC = "aegis_daemon_last_tick_timestamp_seconds"
@@ -50,6 +52,10 @@ class PrometheusMetrics:
             ["service", "action", "status"],
             registry=registry,
         )
+        # At zero from the start, so the first refused scale-out fires its alert
+        # (same reason as the store-failure counters below).
+        for service in SERVICES:
+            self.events.labels(service, Action.SCALE_OUT.value, STATUS_ACTUATION_FAILED)
         self.replicas = Gauge(
             "aegis_daemon_replicas",
             "Current replica count (mock registry)",

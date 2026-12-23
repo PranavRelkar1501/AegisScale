@@ -111,7 +111,9 @@ can't be overwritten:
 ```mermaid
 stateDiagram-v2
     [*] --> PENDING_MOCK_SCALE_OUT: CPU/RPS breach, auto-scaling on
-    PENDING_MOCK_SCALE_OUT --> EXECUTED_SUCCESSFULLY: actuation confirmed
+    PENDING_MOCK_SCALE_OUT --> EXECUTED_SUCCESSFULLY: actuator applied it
+    PENDING_MOCK_SCALE_OUT --> ACTUATION_FAILED: actuator refused (registry rolled back)
+    ACTUATION_FAILED --> [*]
     [*] --> PENDING_MANUAL_APPROVAL: CPU/RPS breach, auto-scaling off
     [*] --> ANOMALY_LOGGED: RAM breach (leak, no scaling)
     EXECUTED_SUCCESSFULLY --> [*]
@@ -298,8 +300,8 @@ one, and what would replace it:
 | Today | Limitation | At scale |
 |---|---|---|
 | One daemon instance, one topic partition | Throughput is bounded by one process; it is a single point of failure for decisions | Partition the topic by service (already keyed that way) and run N daemons in one consumer group. Each owns its services' windows, so no shared state is needed |
-| Windows, registry and cooldowns live in memory | A restart forgets the current replica counts and rebuilds windows from fresh data (about 12 s) | Read actual replica counts from the orchestrator (the source of truth) instead of a mock registry; keep cooldowns in a small store or derive them from the event log |
-| Mock actuation | Nothing real scales | An actuator adapter calling the Kubernetes API (`scale` subresource), or emitting a desired-replicas metric for an HPA/KEDA to act on. It is one new adapter behind the existing decision path |
+| Windows and cooldowns live in memory | A restart rebuilds windows from fresh data (about 12 s) and forgets cooldowns. (Replica counts are reconciled from Kubernetes at startup.) | Keep cooldowns in a small store or derive them from the event log |
+| Actuation is one direct API call | Under Docker Compose nothing real scales (simulated); on Kubernetes the daemon patches Deployments itself ([ADR-0013](docs/adr/0013-kubernetes-actuator.md)), so an HPA on the same Deployment would fight it | Emit a desired-replicas metric for KEDA or an HPA to act on, or a custom controller with a CRD, so the cluster owns reconciliation |
 | Linear model on a 60 s window | Extrapolating one minute of trend 15 minutes ahead is aggressive, and R² is a fit measure, not a calibrated probability | Gate is tunable, cooldown and slow scale-in damp mistakes; next steps are seasonality-aware models and backtesting against recorded traffic ([ADR-0003](docs/adr/0003-linear-forecast-model.md)) |
 | Auto-commit, `latest` offset | At-most-once: messages in flight during a crash are skipped | Acceptable for a rolling window that refills in seconds; durable consumers would commit after processing |
 | Single shared API key | No per-client identity, rotation or scopes; the dashboard uses the same key as any client, which can also change controls | OIDC/JWT with scopes (read vs. control), or mTLS between services |

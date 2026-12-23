@@ -17,6 +17,8 @@ only where the raw value is handed to a client library.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -49,7 +51,13 @@ class StreamerSettings(KafkaSettings, MetricsSettings):
 
 
 class DaemonSettings(KafkaSettings, InfluxSettings, MetricsSettings):
-    pass
+    # Where scaling decisions go: "simulated" (Docker Compose, tests) or
+    # "kubernetes" (scale one Deployment per service via the API server,
+    # using the pod's service account). Unknown values are rejected at startup.
+    actuator: Literal["simulated", "kubernetes"] = "simulated"
+    k8s_namespace: str = Field(
+        default="aegis-workloads", pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    )
 
 
 class DashboardSettings(_Base):

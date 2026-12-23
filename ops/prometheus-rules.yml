@@ -31,6 +31,15 @@ groups:
           summary: "No telemetry published for {{ $value | humanizeDuration }}"
           description: "The daemon is forecasting on stale data. Check Redpanda reachability."
 
+      - alert: AegisActuationFailing
+        # A scale-out was decided but the actuator (the Kubernetes API) refused
+        # it: the service is NOT getting the capacity the forecast asked for.
+        expr: sum by (service) (increase(aegis_daemon_scaling_events_total{status="ACTUATION_FAILED"}[10m])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Scale-out of {{ $labels.service }} was refused by the actuator"
+          description: "Check the daemon logs for the API server's reason (often RBAC, or a missing Deployment)."
+
       - alert: AegisApiErrorRateHigh
         expr: |
           sum(rate(aegis_http_requests_total{status=~"5.."}[5m]))
