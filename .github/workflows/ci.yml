@@ -47,6 +47,35 @@ jobs:
       - run: pip install --require-hashes -r requirements.txt
       - run: mypy  # files and strictness come from pyproject.toml
 
+  chart:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HELM_VERSION: v4.3.3
+      KUBECONFORM_VERSION: v0.8.0
+    steps:
+      - uses: actions/checkout@v4
+      # Pinned versions, verified against the checksums each project publishes.
+      - name: Install helm and kubeconform
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -sfLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -sfLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum"
+          sha256sum -c "helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum"
+          tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          curl -sfLO "$base/kubeconform-linux-amd64.tar.gz"
+          curl -sfLO "$base/CHECKSUMS"
+          grep " kubeconform-linux-amd64.tar.gz$" CHECKSUMS | sha256sum -c -
+          tar -xzf kubeconform-linux-amd64.tar.gz kubeconform
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 linux-amd64/helm kubeconform "$HOME/.local/bin/"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Lint, render and validate the chart
+        run: scripts/check_chart.sh
+
   test:
     name: Unit tests
     runs-on: ubuntu-latest

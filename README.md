@@ -65,6 +65,28 @@ leak climbs for the first 5 minutes of every 7-minute cycle. Expect live
 telemetry, forecast vectors and the first scaling events within about a
 minute. (Restarting the streamer restarts both schedules.)
 
+## Run on Kubernetes (kind + Helm)
+
+The same stack as a Helm chart (`deploy/helm/aegisscale`). Here the daemon
+scales real Deployments: three stand-in workloads in the `aegis-workloads`
+namespace. Needs `docker`, `kind`, `kubectl`, `helm`, and about 2 GB of free RAM.
+
+```bash
+deploy/kind/up.sh                                  # cluster, images, secrets, install, helm test
+kubectl get deploy -n aegis-workloads -w           # watch replica counts change
+kubectl logs -n aegisscale deploy/aegis-aegisscale-daemon -f
+deploy/kind/down.sh                                # delete the cluster
+```
+
+`up.sh` generates the secrets inside the cluster (never on disk) and installs
+with `secrets.existingSecret`. To install into another cluster, push the
+images to a registry and set `image.registry`, `image.tag` and the secrets;
+`values.yaml` documents every setting, and `values.schema.json` rejects typos.
+
+The chart is checked in CI without a cluster: `scripts/check_chart.sh` (lint,
+five configurations validated against the Kubernetes 1.37 schemas, and inputs
+it must refuse). Design: [ADR-0014](docs/adr/0014-helm-chart-and-kind.md).
+
 ## Services
 
 | Service | Role | Tech |

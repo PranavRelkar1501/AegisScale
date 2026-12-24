@@ -26,6 +26,7 @@ superseded, so the history of the reasoning is kept.
 | [0011](0011-dashboard-reads-through-the-api.md) | The dashboard reads and writes through the API | Accepted |
 | [0012](0012-grafana-dashboards-and-alerts-as-code.md) | Grafana dashboard and Prometheus alerts as code, alerting on symptoms | Accepted |
 | [0013](0013-kubernetes-actuator.md) | Scale real Deployments through the Kubernetes `/scale` API, behind an `Actuator` port | Accepted |
+| [0014](0014-helm-chart-and-kind.md) | Ship the stack as one Helm chart, tested on a kind cluster | Accepted |
 
 ## Template
 
