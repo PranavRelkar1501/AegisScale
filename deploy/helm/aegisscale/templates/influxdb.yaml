@@ -1,0 +1,81 @@
+{{- if .Values.influxdb.enabled }}
+{{- $ctx := dict "root" . "component" "influxdb" }}
+{{- $name := include "aegis.name" $ctx }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  selector: {{- include "aegis.selector" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: 8086, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "aegis.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "aegis.labels" $ctx | nindent 8 }}
+      annotations:
+        # Changing a secret value rolls the pod (otherwise it keeps the old env).
+        checksum/secrets: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+        fsGroup: 1000
+      containers:
+        - name: influxdb
+          image: {{ .Values.influxdb.image }}
+          env:
+            # First-boot setup only: InfluxDB ignores these once its volume has data.
+            - {name: DOCKER_INFLUXDB_INIT_MODE, value: setup}
+            - {name: DOCKER_INFLUXDB_INIT_USERNAME, value: {{ .Values.influx.adminUser | quote }}}
+            - {name: DOCKER_INFLUXDB_INIT_ORG, value: {{ .Values.influx.org | quote }}}
+            - {name: DOCKER_INFLUXDB_INIT_BUCKET, value: {{ .Values.influx.rawBucket | quote }}}
+            - name: DOCKER_INFLUXDB_INIT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "aegis.secretName" . }}, key: influx-admin-password}
+            - name: DOCKER_INFLUXDB_INIT_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ include "aegis.secretName" . }}, key: influx-token}
+          ports:
+            - {name: http, containerPort: 8086}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL], add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]}  # the image's entrypoint drops to the influxdb user itself
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          resources: {{- toYaml .Values.influxdb.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/influxdb2}
+            - {name: config, mountPath: /etc/influxdb2}
+      volumes:
+        - name: config
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ .Values.influxdb.storage }}
+{{- end }}

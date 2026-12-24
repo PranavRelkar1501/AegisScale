@@ -1,0 +1,85 @@
+# AegisScale Helm values. Every key is documented here; values.schema.json
+# rejects typos and wrong types at install time.
+
+# Application images, built from this repo (see deploy/kind/up.sh for loading
+# them into a local cluster). In production, pin by digest:
+#   tag: "0.1.0@sha256:..."
+image:
+  registry: ""            # e.g. ghcr.io/you; empty = local images
+  tag: "dev"
+  pullPolicy: IfNotPresent
+
+# Secrets, from your own Secret (recommended) or created by the chart.
+# The chart refuses to render with empty values: there are no defaults.
+secrets:
+  existingSecret: ""      # name of a Secret with keys influx-admin-password, influx-token, api-key
+  influxAdminPassword: ""
+  influxToken: ""
+  apiKey: ""
+
+influx:
+  org: autoscaler-org
+  adminUser: admin
+  rawBucket: telemetry_raw
+  eventsBucket: autoscaling_events
+
+kafka:
+  topic: system-telemetry
+
+# The services the daemon scales. One Deployment per AegisScale service,
+# in their own namespace so the daemon's permissions cover nothing else.
+workloads:
+  namespace: aegis-workloads
+  # Create the namespace and three placeholder Deployments (a tiny "pause"
+  # container) so there is something real to scale in a demo cluster.
+  # Set false to point the daemon at your own Deployments of the same names.
+  create: true
+  image: registry.k8s.io/pause:3.10
+  initialReplicas: 2
+
+daemon:
+  # "kubernetes": scale the Deployments above. "simulated": no-op, as in Compose.
+  actuator: kubernetes
+  resources:
+    requests: {cpu: 100m, memory: 192Mi}
+    limits: {memory: 384Mi}
+
+streamer:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 128Mi}
+
+api:
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+    limits: {memory: 256Mi}
+
+# The Streamlit dashboard. Off by default: it needs ~500 MB and the API and
+# Grafana already show everything. kubectl port-forward svc/<release>-app 8501
+app:
+  enabled: false
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 768Mi}
+
+# Stateful dependencies. Single-node and fine for a demo cluster; in
+# production use managed services or their operators and set enabled: false
+# with the external addresses below.
+redpanda:
+  enabled: true
+  image: docker.redpanda.com/redpandadata/redpanda:v23.2.1@sha256:5ca2a26f166e1cd52d32c35dbdaf2e230f60df03261ee743e41dba18ac370724
+  storage: 1Gi
+  resources:
+    requests: {cpu: 200m, memory: 512Mi}
+    limits: {memory: 768Mi}
+  externalBootstrap: ""   # e.g. my-kafka:9092 when enabled: false
+
+influxdb:
+  enabled: true
+  image: influxdb:2.7.12@sha256:b8d940ca9376f85118260f5b6bd236b8a00b1749c3350c5578d4cde8e27f31f2
+  storage: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 192Mi}
+    limits: {memory: 512Mi}
+  externalUrl: ""         # e.g. http://influx.example:8086 when enabled: false

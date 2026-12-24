@@ -1,0 +1,47 @@
+{{- $ctx := dict "root" . "component" "streamer" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aegis.name" $ctx }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "aegis.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "aegis.labels" $ctx | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+    spec:
+      automountServiceAccountToken: false   # it never talks to the Kubernetes API
+      securityContext: {{- include "aegis.podSecurity" . | nindent 8 }}
+      containers:
+        - name: streamer
+          image: {{ include "aegis.image" $ctx }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ include "aegis.kafkaBootstrap" . | quote }}}
+            - {name: TELEMETRY_TOPIC, value: {{ .Values.kafka.topic | quote }}}
+          ports:
+            - {name: metrics, containerPort: 9100}
+          securityContext: {{- include "aegis.containerSecurity" . | nindent 12 }}
+          # Liveness is progress: restart if no batch reached Kafka for 30 s,
+          # even though the process is still up.
+          livenessProbe:
+            exec:
+              command: [python, -m, common.healthcheck, --metric, aegis_streamer_last_publish_timestamp_seconds]
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet: {path: /metrics, port: metrics}
+            periodSeconds: 5
+            failureThreshold: 24
+          resources: {{- toYaml .Values.streamer.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

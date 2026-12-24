@@ -1,0 +1,52 @@
+{{- if .Values.app.enabled }}
+{{- $ctx := dict "root" . "component" "app" }}
+{{- $name := include "aegis.name" $ctx }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  selector: {{- include "aegis.selector" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: 8501, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "aegis.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "aegis.labels" $ctx | nindent 8 }}
+      annotations:
+        checksum/secrets: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- include "aegis.podSecurity" . | nindent 8 }}
+      containers:
+        - name: app
+          image: {{ include "aegis.image" $ctx }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - {name: API_URL, value: {{ printf "http://%s:8000" (include "aegis.name" (dict "root" . "component" "api")) | quote }}}
+            - name: API_KEY   # an API client: the key, never the database token
+              valueFrom:
+                secretKeyRef: {name: {{ include "aegis.secretName" . }}, key: api-key}
+          ports:
+            - {name: http, containerPort: 8501}
+          securityContext: {{- include "aegis.containerSecurity" . | nindent 12 }}
+          readinessProbe:
+            httpGet: {path: /_stcore/health, port: http}
+            periodSeconds: 10
+          resources: {{- toYaml .Values.app.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+{{- end }}

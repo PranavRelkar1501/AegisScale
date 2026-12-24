@@ -1,0 +1,93 @@
+{{- $ctx := dict "root" . "component" "daemon" }}
+{{- $name := include "aegis.name" $ctx }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+---
+{{- if eq .Values.daemon.actuator "kubernetes" }}
+# Least privilege: read and change the replica count of the workload
+# Deployments, and nothing else. Not the Deployments themselves (that would
+# allow changing their image), and only in the workloads namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-scaler
+  namespace: {{ .Values.workloads.namespace }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [auth-service, payment-gateway, order-api]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-scaler
+  namespace: {{ .Values.workloads.namespace }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-scaler
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  # Exactly one: two daemons would both scale the same Deployments.
+  replicas: 1
+  strategy:
+    type: Recreate   # never two daemons at once, not even during an upgrade
+  selector:
+    matchLabels: {{- include "aegis.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "aegis.labels" $ctx | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+        checksum/secrets: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      # Only the daemon needs a token, and only when it scales for real.
+      automountServiceAccountToken: {{ eq .Values.daemon.actuator "kubernetes" }}
+      securityContext: {{- include "aegis.podSecurity" . | nindent 8 }}
+      containers:
+        - name: daemon
+          image: {{ include "aegis.image" $ctx }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ include "aegis.kafkaBootstrap" . | quote }}}
+            - {name: TELEMETRY_TOPIC, value: {{ .Values.kafka.topic | quote }}}
+            - {name: ACTUATOR, value: {{ .Values.daemon.actuator | quote }}}
+            - {name: K8S_NAMESPACE, value: {{ .Values.workloads.namespace | quote }}}
+            {{- include "aegis.influxEnv" . | nindent 12 }}
+          ports:
+            - {name: metrics, containerPort: 9100}
+          securityContext: {{- include "aegis.containerSecurity" . | nindent 12 }}
+          livenessProbe:
+            exec:
+              command: [python, -m, common.healthcheck, --metric, aegis_daemon_last_tick_timestamp_seconds]
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet: {path: /metrics, port: metrics}
+            periodSeconds: 5
+            failureThreshold: 24
+          resources: {{- toYaml .Values.daemon.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

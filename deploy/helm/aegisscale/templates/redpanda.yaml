@@ -1,0 +1,73 @@
+{{- if .Values.redpanda.enabled }}
+{{- $ctx := dict "root" . "component" "redpanda" }}
+{{- $name := include "aegis.name" $ctx }}
+# A StatefulSet, not a Deployment: the broker needs a stable network identity
+# and its own disk that survives rescheduling.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  selector: {{- include "aegis.selector" $ctx | nindent 4 }}
+  ports:
+    - {name: kafka, port: 29092, targetPort: kafka}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "aegis.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "aegis.labels" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101      # the image's redpanda user
+        fsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redpanda
+          image: {{ .Values.redpanda.image }}
+          args:
+            - redpanda
+            - start
+            - --mode=dev-container
+            - --smp=1
+            - --memory=512M
+            - --overprovisioned
+            - --kafka-addr=internal://0.0.0.0:29092
+            - --advertise-kafka-addr=internal://{{ $name }}:29092
+          ports:
+            - {name: kafka, containerPort: 29092}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "rpk cluster health | grep -E 'Healthy:.+true'"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          startupProbe:   # generous first start, then the readiness probe takes over
+            tcpSocket: {port: kafka}
+            periodSeconds: 5
+            failureThreshold: 30
+          resources: {{- toYaml .Values.redpanda.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/redpanda/data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ .Values.redpanda.storage }}
+{{- end }}

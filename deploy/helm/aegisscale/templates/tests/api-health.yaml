@@ -1,0 +1,31 @@
+# `helm test <release>`: proves the API is reachable and InfluxDB healthy
+# from inside the cluster, through the Service, as other pods would see it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "aegis.name" (dict "root" . "component" "test-api") }}
+  labels: {{- include "aegis.labels" (dict "root" . "component" "test-api") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {{- include "aegis.podSecurity" . | nindent 4 }}
+  containers:
+    - name: check
+      image: {{ include "aegis.image" (dict "root" . "component" "api") }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command:
+        - python
+        - -c
+        - |
+          import json, urllib.request
+          url = "http://{{ include "aegis.name" (dict "root" . "component" "api") }}:8000/api/v1/health"
+          body = json.load(urllib.request.urlopen(url, timeout=5))
+          print(body)
+          assert body.get("status") == "healthy", body  # 503 would already have raised
+      securityContext: {{- include "aegis.containerSecurity" . | nindent 8 }}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 64Mi}

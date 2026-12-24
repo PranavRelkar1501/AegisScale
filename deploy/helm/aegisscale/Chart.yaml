@@ -1,0 +1,8 @@
+apiVersion: v2
+name: aegisscale
+description: Predictive autoscaler that forecasts load 15 minutes ahead and scales Kubernetes Deployments before the breach.
+type: application
+version: 0.1.0        # the chart's own version: bump on every chart change
+appVersion: "0.1.0"   # the AegisScale images it deploys by default
+keywords: [autoscaling, forecasting, kafka, redpanda, influxdb]
+home: https://github.com/PranavRelkar1501/AegisScale
