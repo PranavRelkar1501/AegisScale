@@ -51,30 +51,43 @@ jobs:
     name: Helm chart
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      HELM_VERSION: v4.3.3
-      KUBECONFORM_VERSION: v0.8.0
     steps:
       - uses: actions/checkout@v4
       # Pinned versions, verified against the checksums each project publishes.
       - name: Install helm and kubeconform
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl -sfLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          curl -sfLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum"
-          sha256sum -c "helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum"
-          tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
-          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
-          curl -sfLO "$base/kubeconform-linux-amd64.tar.gz"
-          curl -sfLO "$base/CHECKSUMS"
-          grep " kubeconform-linux-amd64.tar.gz$" CHECKSUMS | sha256sum -c -
-          tar -xzf kubeconform-linux-amd64.tar.gz kubeconform
-          mkdir -p "$HOME/.local/bin"
-          install -m 0755 linux-amd64/helm kubeconform "$HOME/.local/bin/"
+          scripts/install_k8s_tools.sh "$HOME/.local/bin" helm kubeconform
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Lint, render and validate the chart
         run: scripts/check_chart.sh
+
+  kind:
+    name: Kubernetes e2e (kind)
+    needs: chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kind, kubectl and helm
+        run: |
+          scripts/install_k8s_tools.sh "$HOME/.local/bin" kind kubectl helm
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # The same script a developer runs: cluster, images, secrets, install,
+      # helm test. Then prove it works: no restarts, a real scale-out
+      # recorded as executed, and RBAC limited to deployments/scale.
+      - name: Create cluster and install the chart
+        run: deploy/kind/up.sh
+      - name: End-to-end checks
+        run: deploy/kind/e2e.sh
+      - name: Cluster state and logs (on failure)
+        if: failure()
+        run: |
+          kubectl get pods,deploy,events -A || true
+          for d in streamer daemon api; do
+            kubectl logs -n aegisscale "deploy/aegis-aegisscale-$d" --all-containers --tail 100 || true
+          done
+          kubectl logs -n aegisscale statefulset/aegis-aegisscale-redpanda --tail 50 || true
+          kubectl logs -n aegisscale statefulset/aegis-aegisscale-influxdb --tail 50 || true
 
   test:
     name: Unit tests
