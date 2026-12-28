@@ -29,6 +29,8 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext: {{- include "aegis.podSecurity" . | nindent 8 }}
+      initContainers:
+        {{- include "aegis.waitFor" (dict "root" . "component" "api" "targets" (list (include "aegis.influxTarget" .))) | nindent 8 }}
       containers:
         - name: api
           image: {{ include "aegis.image" $ctx }}

@@ -22,6 +22,14 @@ Deployments it scales.
   restarting the API wouldn't fix the database. The daemon and streamer have
   no HTTP API, so liveness checks *progress*: the last tick / last publish
   timestamp they export must be under 30 s old.
+- **No crash loops while dependencies start.** The first kind install showed
+  Redpanda taking ~90 s; streamer, daemon and API gave up first and restarted
+  (2-4 times each), and liveness killed the daemon while it was only waiting,
+  because the startup probe passed as soon as `/metrics` answered. Now an
+  init container waits until Redpanda / InfluxDB accept connections, and the
+  startup probe requires the first real tick / publish (up to 5 min) before
+  liveness starts. A clean reinstall: zero restarts. The apps keep their own
+  retries, for dependencies that drop out later.
 - **Least privilege.** Only the daemon's pod gets a ServiceAccount token. Its
   Role, in the workloads namespace, allows `get` and `patch` on
   `deployments/scale` for the three named Deployments, nothing else. With

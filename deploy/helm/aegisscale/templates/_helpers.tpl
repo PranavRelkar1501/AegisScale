@@ -89,3 +89,49 @@ capabilities:
       name: {{ include "aegis.secretName" . }}
       key: influx-token
 {{- end -}}
+
+{{/*
+Init container that waits until every "host:port" in .targets accepts TCP
+connections, so the app doesn't start, fail and crash-loop just because a
+dependency is still starting. Reuses the component's own image (no extra
+image to pull or pin). Gives up after 5 minutes so a real outage still shows.
+Usage: include "aegis.waitFor" (dict "root" . "component" "daemon" "targets" (list "a:1" "b:2"))
+*/}}
+{{- define "aegis.waitFor" -}}
+- name: wait-for-deps
+  image: {{ include "aegis.image" (dict "root" .root "component" .component) }}
+  imagePullPolicy: {{ .root.Values.image.pullPolicy }}
+  command:
+    - python
+    - -c
+    - |
+      import socket, sys, time
+      deadline = time.monotonic() + 300
+      for target in sys.argv[1:]:
+          host, port = target.rsplit(":", 1)
+          while True:
+              try:
+                  socket.create_connection((host, int(port)), timeout=3).close()
+                  print(f"{target} is up", flush=True)
+                  break
+              except OSError as exc:
+                  if time.monotonic() > deadline:
+                      sys.exit(f"gave up waiting for {target}: {exc}")
+                  print(f"waiting for {target}: {exc}", flush=True)
+                  time.sleep(3)
+  args:
+    {{- range .targets }}
+    - {{ . | quote }}
+    {{- end }}
+  securityContext: {{- include "aegis.containerSecurity" .root | nindent 4 }}
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 64Mi}
+{{- end -}}
+
+{{/* host:port forms of the two dependencies, for aegis.waitFor. */}}
+{{- define "aegis.kafkaTarget" -}}{{ include "aegis.kafkaBootstrap" . | splitList "," | first }}{{- end -}}
+{{- define "aegis.influxTarget" -}}
+{{- $u := urlParse (include "aegis.influxUrl" .) -}}
+{{- if contains ":" $u.host -}}{{ $u.host }}{{- else -}}{{ $u.host }}:{{ ternary "443" "80" (eq $u.scheme "https") }}{{- end -}}
+{{- end -}}

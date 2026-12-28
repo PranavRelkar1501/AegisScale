@@ -17,6 +17,8 @@ spec:
     spec:
       automountServiceAccountToken: false   # it never talks to the Kubernetes API
       securityContext: {{- include "aegis.podSecurity" . | nindent 8 }}
+      initContainers:
+        {{- include "aegis.waitFor" (dict "root" . "component" "streamer" "targets" (list (include "aegis.kafkaTarget" .))) | nindent 8 }}
       containers:
         - name: streamer
           image: {{ include "aegis.image" $ctx }}
@@ -35,10 +37,15 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 3
+          # Liveness starts only after the first real publish (not just "/metrics
+          # answers"), so a pod still waiting on a dependency isn't killed for
+          # being stuck. Up to 5 min (60 x 5 s) to get there.
           startupProbe:
-            httpGet: {path: /metrics, port: metrics}
+            exec:
+              command: [python, -m, common.healthcheck, --metric, aegis_streamer_last_publish_timestamp_seconds]
             periodSeconds: 5
-            failureThreshold: 24
+            timeoutSeconds: 5
+            failureThreshold: 60
           resources: {{- toYaml .Values.streamer.resources | nindent 12 }}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
