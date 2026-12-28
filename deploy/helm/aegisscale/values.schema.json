@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "AegisScale chart values",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {"type": "string"},
+        "tag": {"type": "string", "minLength": 1},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {"type": "string"},
+        "influxAdminPassword": {"type": "string"},
+        "influxToken": {"type": "string"},
+        "apiKey": {"type": "string"}
+      }
+    },
+    "influx": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "org": {"type": "string", "minLength": 1},
+        "adminUser": {"type": "string", "minLength": 1},
+        "rawBucket": {"type": "string", "minLength": 1},
+        "eventsBucket": {"type": "string", "minLength": 1}
+      }
+    },
+    "kafka": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"topic": {"type": "string", "minLength": 1}}
+    },
+    "workloads": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63},
+        "create": {"type": "boolean"},
+        "image": {"type": "string"},
+        "initialReplicas": {"type": "integer", "minimum": 0, "maximum": 10}
+      }
+    },
+    "daemon": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actuator": {"enum": ["kubernetes", "simulated"]},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "streamer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"resources": {"$ref": "#/definitions/resources"}}
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {"type": "integer", "minimum": 1},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "redpanda": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "storage": {"type": "string"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "externalBootstrap": {"type": "string"}
+      }
+    },
+    "influxdb": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "storage": {"type": "string"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "externalUrl": {"type": "string"}
+      }
+    }
+  },
+  "definitions": {
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {"type": "object"},
+        "limits": {"type": "object"}
+      }
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{{- if .Values.workloads.create }}
+# Stand-ins for the three services AegisScale manages, so a demo cluster has
+# real Deployments to scale. Each pod is a "pause" container (~1 MB RAM).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.workloads.namespace }}
+  labels:
+    app.kubernetes.io/part-of: aegisscale
+    # Enforce the "restricted" Pod Security Standard for everything in here.
+    pod-security.kubernetes.io/enforce: restricted
+{{- range $service := list "auth-service" "payment-gateway" "order-api" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $service }}
+  namespace: {{ $.Values.workloads.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $service }}
+    app.kubernetes.io/part-of: aegisscale
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+  annotations:
+    # The AegisScale daemon owns spec.replicas. Don't add an HPA here: two
+    # controllers would fight over the count.
+    aegisscale.io/scaled-by: {{ include "aegis.name" (dict "root" $ "component" "daemon") }}
+spec:
+  replicas: {{ $.Values.workloads.initialReplicas }}
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $service }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: {{ $service }}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65535
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: {{ $service }}
+          image: {{ $.Values.workloads.image }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 1m, memory: 4Mi}
+            limits: {memory: 16Mi}
+{{- end }}
+{{- end }}

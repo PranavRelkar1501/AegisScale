@@ -1,0 +1,15 @@
+AegisScale {{ .Chart.AppVersion }} is installed as "{{ .Release.Name }}" in namespace {{ .Release.Namespace }}.
+
+Watch the daemon scale the workloads ({{ .Values.workloads.namespace }}):
+  kubectl get deploy -n {{ .Values.workloads.namespace }} -w
+
+API (key: the api-key in Secret {{ include "aegis.secretName" . }}):
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "aegis.name" (dict "root" . "component" "api") }} 8000
+  curl -H "X-API-Key: $KEY" localhost:8000/api/v1/events
+
+Check it from inside the cluster:
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+{{- if ne .Values.daemon.actuator "kubernetes" }}
+
+Note: daemon.actuator={{ .Values.daemon.actuator }}, so nothing is really scaled.
+{{- end }}

@@ -1,0 +1,62 @@
+{{- $ctx := dict "root" . "component" "api" }}
+{{- $name := include "aegis.name" $ctx }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  selector: {{- include "aegis.selector" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "aegis.labels" $ctx | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels: {{- include "aegis.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "aegis.labels" $ctx | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        checksum/secrets: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- include "aegis.podSecurity" . | nindent 8 }}
+      initContainers:
+        {{- include "aegis.waitFor" (dict "root" . "component" "api" "targets" (list (include "aegis.influxTarget" .))) | nindent 8 }}
+      containers:
+        - name: api
+          image: {{ include "aegis.image" $ctx }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            {{- include "aegis.influxEnv" . | nindent 12 }}
+            - name: API_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ include "aegis.secretName" . }}, key: api-key}
+          ports:
+            - {name: http, containerPort: 8000}
+          securityContext: {{- include "aegis.containerSecurity" . | nindent 12 }}
+          # /api/v1/health is 503 while InfluxDB is down: right for readiness
+          # (stop sending traffic), wrong for liveness (restarting the API
+          # wouldn't fix the database). Liveness only asks "is it answering?".
+          readinessProbe:
+            httpGet: {path: /api/v1/health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
