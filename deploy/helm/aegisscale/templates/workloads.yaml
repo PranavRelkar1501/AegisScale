@@ -24,8 +24,17 @@ metadata:
     # The AegisScale daemon owns spec.replicas. Don't add an HPA here: two
     # controllers would fight over the count.
     aegisscale.io/scaled-by: {{ include "aegis.name" (dict "root" $ "component" "daemon") }}
+{{- /*
+  The daemon owns spec.replicas once it scales. Re-asserting
+  initialReplicas would either reset its decision on every upgrade (Helm's
+  client-side merge) or fail the upgrade with a field-ownership conflict
+  (server-side apply, Helm 4's default). So keep whatever the cluster has
+  now; initialReplicas only applies on first install. ("lookup" is empty in
+  `helm template`, so rendering offline still works.)
+*/}}
+{{- $live := lookup "apps/v1" "Deployment" $.Values.workloads.namespace $service }}
 spec:
-  replicas: {{ $.Values.workloads.initialReplicas }}
+  replicas: {{ if $live }}{{ $live.spec.replicas }}{{ else }}{{ $.Values.workloads.initialReplicas }}{{ end }}
   selector:
     matchLabels: {app.kubernetes.io/name: {{ $service }}}
   template:

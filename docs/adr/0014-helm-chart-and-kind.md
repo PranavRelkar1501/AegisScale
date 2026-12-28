@@ -36,6 +36,16 @@ Deployments it scales.
   `daemon.actuator=simulated` the Role isn't rendered at all.
 - **One daemon, `Recreate` strategy.** It's a controller: two copies would
   scale the same Deployments. A rolling update briefly runs two.
+- **The chart doesn't fight the autoscaler over `spec.replicas`.** Found by
+  the e2e test: once the daemon scaled `order-api`, every `helm upgrade`
+  failed, because Helm 4's server-side apply saw the daemon owning
+  `.spec.replicas` and the chart asserting a different value (Helm 3's
+  merge would instead have reset the count silently). The workload
+  templates now render the live replica count (`lookup`) when the
+  Deployment exists; `initialReplicas` applies only on first install.
+  `--force-conflicts` was rejected: it would undo every scale-out on each
+  deploy. Real services scaled by AegisScale need the same rule in their
+  own charts, as with an HPA.
 - **Hardened pods.** Non-root, read-only root filesystem, all capabilities
   dropped, RuntimeDefault seccomp; the workloads namespace enforces the
   `restricted` Pod Security Standard.
@@ -50,6 +60,13 @@ Deployments it scales.
 - **Run locally on kind** (`deploy/kind/up.sh`): one node, image pinned by
   digest, images loaded with `kind load`, secrets generated inside the
   cluster, then `helm test`.
+- **And in CI on kind** (`deploy/kind/e2e.sh`, job *Kubernetes e2e*): the
+  same `up.sh`, then checks that the system *works*, not just installs:
+  zero restarts, `order-api` scaled with its new pods ready, the scale-out
+  recorded as `EXECUTED_SUCCESSFULLY` with no `ACTUATION_FAILED`, and
+  `kubectl auth can-i` confirming the daemon's limits. The flash sale starts
+  when the streamer does, so the scale-out is deterministic, not flaky.
+  Tool versions live in one place, `scripts/install_k8s_tools.sh`.
 
 ## Consequences
 

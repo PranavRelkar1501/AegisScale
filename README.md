@@ -73,6 +73,7 @@ namespace. Needs `docker`, `kind`, `kubectl`, `helm`, and about 2 GB of free RAM
 
 ```bash
 deploy/kind/up.sh                                  # cluster, images, secrets, install, helm test
+deploy/kind/e2e.sh                                 # prove it works: no restarts, real scale-out, RBAC
 kubectl get deploy -n aegis-workloads -w           # watch replica counts change
 kubectl logs -n aegisscale deploy/aegis-aegisscale-daemon -f
 deploy/kind/down.sh                                # delete the cluster
@@ -83,9 +84,12 @@ with `secrets.existingSecret`. To install into another cluster, push the
 images to a registry and set `image.registry`, `image.tag` and the secrets;
 `values.yaml` documents every setting, and `values.schema.json` rejects typos.
 
-The chart is checked in CI without a cluster: `scripts/check_chart.sh` (lint,
-five configurations validated against the Kubernetes 1.37 schemas, and inputs
-it must refuse). Design: [ADR-0014](docs/adr/0014-helm-chart-and-kind.md).
+CI checks the chart twice. Without a cluster, `scripts/check_chart.sh` lints
+it, validates five configurations against the Kubernetes 1.37 schemas and
+checks inputs it must refuse. Then the **Kubernetes e2e** job runs `up.sh` and
+`e2e.sh` on a fresh kind cluster: every pod ready with zero restarts,
+`order-api` really scaled and recorded as `EXECUTED_SUCCESSFULLY`, and the
+daemon's RBAC limited to `deployments/scale`. Design: [ADR-0014](docs/adr/0014-helm-chart-and-kind.md).
 
 ## Services
 
