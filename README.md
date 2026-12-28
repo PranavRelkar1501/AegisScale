@@ -258,6 +258,23 @@ the daemon re-reads it every prediction cycle:
 * **Automated AI Scaling toggle**: when off (Manual Intervention Override
   Mode) alerts are logged as `PENDING_MANUAL_APPROVAL` and no replicas mutate.
 
+### Holt-Winters (backtested, not yet the daemon's model)
+
+`daemon/autoscaler/holt_winters.py` learns the repeating shape of the load
+(level, trend and season, from 20 minutes of history in 5 s peak buckets)
+and gives prediction intervals, so its confidence is a real breach
+probability. Compare it with the linear model on the streamer's own
+simulated traffic:
+
+```bash
+python scripts/backtest_forecast.py            # 45 min, seed 7; --minutes, --seed
+```
+
+It warns about the flash sale ~5 minutes ahead (linear: ~20 s), within
+seconds of the real start, and is ~20x more accurate 15 minutes out. Full
+results and caveats: [ADR-0015](docs/adr/0015-holt-winters-forecasting.md).
+`tests/test_backtest.py` keeps that result true on every PR.
+
 ## Payload contracts
 
 Kafka topic `system-telemetry`:

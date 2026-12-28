@@ -27,6 +27,7 @@ superseded, so the history of the reasoning is kept.
 | [0012](0012-grafana-dashboards-and-alerts-as-code.md) | Grafana dashboard and Prometheus alerts as code, alerting on symptoms | Accepted |
 | [0013](0013-kubernetes-actuator.md) | Scale real Deployments through the Kubernetes `/scale` API, behind an `Actuator` port | Accepted |
 | [0014](0014-helm-chart-and-kind.md) | Ship the stack as one Helm chart, tested on a kind cluster | Accepted |
+| [0015](0015-holt-winters-forecasting.md) | Holt-Winters with peak buckets and prediction intervals | Accepted |
 
 ## Template
 
