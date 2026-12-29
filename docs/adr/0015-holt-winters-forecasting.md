@@ -93,13 +93,18 @@ re-runs a 40 min version on every PR, so losing the early warning fails CI.
   cycles. For the 4th sale it alerted at 07:22:50, "RPS 918-1026 expected
   in 3m50s (98% likely)", almost 3 min before the ramp began; RPS crossed
   900 at ~07:26:37, 3 s from the predicted time.
-- **Known follow-up: scale once per predicted breach.** Load that repeats
-  every 5 min always has a breach inside a 15 min horizon, so Holt-Winters
-  re-alerts after every 90 s cooldown, each alert adds replicas (6 -> 9 ->
-  10, the cap), and scale-in never happens. Keeping capacity up for load
-  this frequent is defensible; adding replicas again for *the same*
-  predicted breach is not. Next: make a scale-out idempotent per predicted
-  breach time.
+- **Fixed after the live run: scale once per predicted breach.** Load that
+  repeats every 5 min always has a breach inside a 15 min horizon, so
+  Holt-Winters re-alerted after every 90 s cooldown and each alert added
+  replicas *for the same sale* (6 -> 9 -> 10, the cap). Now the daemon
+  remembers when the breach it last acted on is expected; a prediction
+  within 60 s of that time, before it has passed, is the same breach and is
+  not acted on again (`is_repeat_breach`; per service, scaling and memory
+  alerts tracked apart). The test replays the live run: 2 -> 5 -> 8 -> 10
+  without the check, one scale-out per sale with it.
+  Still true by design: with a sale every 5 min there's always a breach
+  ahead, so the daemon doesn't scale in between sales. For load this
+  frequent, keeping the capacity is the right call.
 
 ## Alternatives considered
 
