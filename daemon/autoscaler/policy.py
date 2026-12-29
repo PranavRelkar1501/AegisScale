@@ -50,6 +50,18 @@ def select_breach(
     return max(candidates, key=lambda f: f.confidence, default=None)
 
 
+def is_repeat_breach(
+    predicted_s: float, *, handled_s: float, now_s: float, tolerance_s: float
+) -> bool:
+    """True if a breach predicted at ``predicted_s`` is the one already acted
+    on (predicted at ``handled_s``): the two times agree within
+    ``tolerance_s`` and that breach hasn't happened yet (allowing the same
+    tolerance). Holt-Winters keeps seeing a breach it has already scaled for
+    on every cycle; acting again would add replicas for the same spike.
+    Once the breach has passed, a new prediction is a new breach."""
+    return abs(predicted_s - handled_s) <= tolerance_s and now_s <= handled_s + tolerance_s
+
+
 def should_alert(
     breach: Forecast | None, *, gate: float, now_s: float, last_alert_s: float, cooldown_s: float
 ) -> bool:
