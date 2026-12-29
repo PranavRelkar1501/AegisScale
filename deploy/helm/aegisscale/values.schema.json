@@ -53,6 +53,7 @@
       "additionalProperties": false,
       "properties": {
         "actuator": {"enum": ["kubernetes", "simulated"]},
+        "forecaster": {"enum": ["auto", "linear"]},
         "resources": {"$ref": "#/definitions/resources"}
       }
     },

@@ -32,7 +32,7 @@ logger = configure_logging("predictor", quiet=("aiokafka",))
 
 async def main() -> None:
     settings = DaemonSettings()
-    config = EngineConfig()
+    config = EngineConfig(forecaster=settings.forecaster)
     metrics = PrometheusMetrics()
     # Up first, so the endpoint (and the healthcheck reading it) is
     # available while connections are still being retried.

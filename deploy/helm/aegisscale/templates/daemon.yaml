@@ -72,6 +72,7 @@ spec:
             - {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ include "aegis.kafkaBootstrap" . | quote }}}
             - {name: TELEMETRY_TOPIC, value: {{ .Values.kafka.topic | quote }}}
             - {name: ACTUATOR, value: {{ .Values.daemon.actuator | quote }}}
+            - {name: FORECASTER, value: {{ .Values.daemon.forecaster | quote }}}
             - {name: K8S_NAMESPACE, value: {{ .Values.workloads.namespace | quote }}}
             {{- include "aegis.influxEnv" . | nindent 12 }}
           ports:

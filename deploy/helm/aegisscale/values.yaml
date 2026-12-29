@@ -40,6 +40,9 @@ workloads:
 daemon:
   # "kubernetes": scale the Deployments above. "simulated": no-op, as in Compose.
   actuator: kubernetes
+  # auto: Holt-Winters once it has found a season, linear before that.
+  # linear: the linear model only (one-setting fallback). ADR-0015.
+  forecaster: auto
   resources:
     requests: {cpu: 100m, memory: 192Mi}
     limits: {memory: 384Mi}

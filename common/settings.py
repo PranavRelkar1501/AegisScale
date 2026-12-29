@@ -55,6 +55,10 @@ class DaemonSettings(KafkaSettings, InfluxSettings, MetricsSettings):
     # "kubernetes" (scale one Deployment per service via the API server,
     # using the pod's service account). Unknown values are rejected at startup.
     actuator: Literal["simulated", "kubernetes"] = "simulated"
+    # Which model decides: "auto" = Holt-Winters once it has found a season,
+    # linear before that and as a safety net; "linear" = the linear model
+    # only, a one-setting fallback (ADR-0015).
+    forecaster: Literal["auto", "linear"] = "auto"
     k8s_namespace: str = Field(
         default="aegis-workloads", pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
     )

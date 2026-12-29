@@ -15,7 +15,7 @@ superseded, so the history of the reasoning is kept.
 |---|---|---|
 | [0001](0001-redpanda-event-backbone.md) | Redpanda (Kafka API) as the event backbone | Accepted |
 | [0002](0002-influxdb-time-series-store.md) | InfluxDB 2.x as the system of record | Accepted |
-| [0003](0003-linear-forecast-model.md) | Windowed linear regression, with R² as the confidence gate | Accepted |
+| [0003](0003-linear-forecast-model.md) | Windowed linear regression, with R² as the confidence gate | Superseded by 0015 |
 | [0004](0004-ports-and-adapters.md) | Ports and adapters in the daemon and API | Accepted |
 | [0005](0005-scaling-policy.md) | Fast scale-out, slow scale-in, cooldown; alert on memory leaks | Accepted |
 | [0006](0006-typed-configuration-and-secrets.md) | Typed, per-service, fail-closed configuration | Accepted |

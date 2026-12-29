@@ -162,21 +162,32 @@ ROWS: list[tuple[str, int, list[dict[str, Any]]]] = [
                 "CPU forecast, 15 min ahead",
                 [target('aegis_daemon_forecast_value{metric="cpu"}', "{{service}}")],
                 "percent",
-                "What the daemon expects CPU to be at T+15 min. Scale-out triggers above the policy threshold.",
+                "What the daemon expects CPU to be: at T+15 min (linear), or at the predicted breach moment (Holt-Winters). Scale-out triggers above the policy threshold.",
                 max_=100,
             ),
             series(
-                "Forecast confidence (R²)",
+                "Forecast confidence",
                 [target("aegis_daemon_forecast_confidence", "{{service}} {{metric}}")],
                 "percentunit",
-                "How well the linear fit explains the window. Low R² means the trend is noise: don't trust the forecast.",
+                "Holt-Winters: probability of a breach. Linear: R², how well a line explains the last 60 s. Both are compared with the same gate (0.80 by default).",
                 max_=1,
+            ),
+            series(
+                "Forecasting model in use",
+                [
+                    target(
+                        "sum by (service, model) (rate(aegis_daemon_forecasts_total[1m]))",
+                        "{{service}} {{model}}",
+                    )
+                ],
+                "short",
+                "Forecasts per second by model. Linear at start-up; Holt-Winters takes over once it has seen two cycles of the load (about 10-14 min).",
             ),
             series(
                 "Replicas",
                 [target("aegis_daemon_replicas", "{{service}}")],
                 "none",
-                "Replica count per service (mock registry). Steps up on scale-out.",
+                "Replica count per service, as the daemon tracks it (real Deployments with ACTUATOR=kubernetes). Steps up on scale-out.",
                 stepped=True,
             ),
             series(

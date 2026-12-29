@@ -14,7 +14,7 @@ from prometheus_client import start_http_server as _start_http_server
 
 from common.constants import SERVICES, STATUS_ACTUATION_FAILED
 
-from ..domain import Action, Forecast, ScalingEvent
+from ..domain import FORECAST_MODELS, Action, Forecast, ScalingEvent
 from ..ports import StoreOperation
 
 LAST_TICK_METRIC = "aegis_daemon_last_tick_timestamp_seconds"
@@ -42,10 +42,21 @@ class PrometheusMetrics:
         )
         self.forecast_confidence = Gauge(
             "aegis_daemon_forecast_confidence",
-            "R² of the latest fit (0-1)",
+            "Confidence of the latest forecast (0-1): R² (linear) or P(breach) (Holt-Winters)",
             ["service", "metric"],
             registry=registry,
         )
+        self.forecasts = Counter(
+            "aegis_daemon_forecasts_total",
+            "Forecasts made, by the model that made them",
+            ["service", "model"],
+            registry=registry,
+        )
+        # At zero from the start: a series that doesn't exist yet can't show
+        # the moment the daemon switches from linear to Holt-Winters.
+        for service in SERVICES:
+            for model in FORECAST_MODELS:
+                self.forecasts.labels(service, model)
         self.events = Counter(
             "aegis_daemon_scaling_events_total",
             "Scaling event records written, by lifecycle status",
@@ -95,6 +106,7 @@ class PrometheusMetrics:
     def forecast_made(self, service: str, forecast: Forecast) -> None:
         self.forecast_value.labels(service, forecast.metric).set(forecast.predicted_value)
         self.forecast_confidence.labels(service, forecast.metric).set(forecast.confidence)
+        self.forecasts.labels(service, forecast.model).inc()
 
     def scaling_event(self, event: ScalingEvent) -> None:
         self.events.labels(event.service, event.action.value, event.status).inc()

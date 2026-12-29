@@ -414,7 +414,7 @@
     {
       "type": "timeseries",
       "title": "CPU forecast, 15 min ahead",
-      "description": "What the daemon expects CPU to be at T+15 min. Scale-out triggers above the policy threshold.",
+      "description": "What the daemon expects CPU to be: at T+15 min (linear), or at the predicted breach moment (Holt-Winters). Scale-out triggers above the policy threshold.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -461,15 +461,15 @@
       "id": 9,
       "gridPos": {
         "h": 8,
-        "w": 6,
+        "w": 4,
         "x": 0,
         "y": 6
       }
     },
     {
       "type": "timeseries",
-      "title": "Forecast confidence (R\u00b2)",
-      "description": "How well the linear fit explains the window. Low R\u00b2 means the trend is noise: don't trust the forecast.",
+      "title": "Forecast confidence",
+      "description": "Holt-Winters: probability of a breach. Linear: R\u00b2, how well a line explains the last 60 s. Both are compared with the same gate (0.80 by default).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -516,15 +516,69 @@
       "id": 10,
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 6,
+        "w": 4,
+        "x": 4,
+        "y": 6
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Forecasting model in use",
+      "description": "Forecasts per second by model. Linear at start-up; Holt-Winters takes over once it has seen two cycles of the load (about 10-14 min).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (service, model) (rate(aegis_daemon_forecasts_total[1m]))",
+          "legendFormat": "{{service}} {{model}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 11,
+      "gridPos": {
+        "h": 8,
+        "w": 4,
+        "x": 8,
         "y": 6
       }
     },
     {
       "type": "timeseries",
       "title": "Replicas",
-      "description": "Replica count per service (mock registry). Steps up on scale-out.",
+      "description": "Replica count per service, as the daemon tracks it (real Deployments with ACTUATOR=kubernetes). Steps up on scale-out.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -567,10 +621,10 @@
           "sort": "desc"
         }
       },
-      "id": 11,
+      "id": 12,
       "gridPos": {
         "h": 8,
-        "w": 6,
+        "w": 4,
         "x": 12,
         "y": 6
       }
@@ -621,18 +675,18 @@
           "sort": "desc"
         }
       },
-      "id": 12,
+      "id": 13,
       "gridPos": {
         "h": 8,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 16,
         "y": 6
       }
     },
     {
       "type": "row",
       "title": "Telemetry pipeline",
-      "id": 13,
+      "id": 14,
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -697,7 +751,7 @@
           "sort": "desc"
         }
       },
-      "id": 14,
+      "id": 15,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -769,7 +823,7 @@
           "sort": "desc"
         }
       },
-      "id": 15,
+      "id": 16,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -841,7 +895,7 @@
           "sort": "desc"
         }
       },
-      "id": 16,
+      "id": 17,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -852,7 +906,7 @@
     {
       "type": "row",
       "title": "REST API",
-      "id": 17,
+      "id": 18,
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -908,7 +962,7 @@
           "sort": "desc"
         }
       },
-      "id": 18,
+      "id": 19,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -980,7 +1034,7 @@
           "sort": "desc"
         }
       },
-      "id": 19,
+      "id": 20,
       "gridPos": {
         "h": 8,
         "w": 12,

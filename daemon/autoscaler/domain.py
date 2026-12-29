@@ -40,21 +40,40 @@ class TelemetryReading:
     current_replicas: int
 
 
+ForecastModel = Literal["linear", "holt_winters"]
+FORECAST_MODELS: tuple[ForecastModel, ...] = ("linear", "holt_winters")
+
+
 @dataclass(frozen=True)
 class Forecast:
+    """One model's view of one metric.
+
+    ``predicted_value`` is the value at the moment that matters: the horizon
+    for the linear model, the predicted breach (or riskiest) moment for
+    Holt-Winters. ``confidence`` is R² for linear, P(breach) for
+    Holt-Winters; both are compared with the same operator gate.
+    """
+
     metric: Metric
     current_value: float
     predicted_value: float
-    confidence: float  # R² of the linear fit on the window
+    confidence: float
     slope_per_s: float
+    model: ForecastModel = "linear"
+    breach_in_s: float | None = None  # the model's own ETA (Holt-Winters)
+    lower: float | None = None  # 90 % interval at that moment (Holt-Winters)
+    upper: float | None = None
 
     def breach_eta_s(self, threshold: float) -> float | None:
-        """Seconds until the fitted trajectory crosses ``threshold``.
+        """Seconds until the metric crosses ``threshold``.
 
-        0.0 if already at or over it; None if the trend never gets there.
+        0.0 if already at or over it; the model's own estimate when it has
+        one; otherwise along the fitted slope (None if it never gets there).
         """
         if self.current_value >= threshold:
             return 0.0
+        if self.breach_in_s is not None:
+            return self.breach_in_s
         if self.slope_per_s <= 0.0:
             return None
         return (threshold - self.current_value) / self.slope_per_s
