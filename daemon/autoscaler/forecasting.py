@@ -1,4 +1,5 @@
-"""The forecasting model: a trailing window and a linear fit over it."""
+"""The forecasting models: a linear fit on a trailing window, and
+Holt-Winters on a longer history once it has found a season (ADR-0015)."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import numpy as np
 from sklearn.linear_model import LinearRegression
 
 from .domain import Forecast, Metric, Sample
+from .holt_winters import fit_holt_winters
 
 WINDOW_SECONDS: Final[float] = 60.0
 FORECAST_HORIZON_S: Final[float] = 900.0  # T + 15 minutes
@@ -74,6 +76,46 @@ def fit_forecast(
         predicted_value=predicted,
         confidence=max(0.0, min(1.0, confidence)),
         slope_per_s=float(model.coef_[0]),
+    )
+
+
+def fit_seasonal_forecast(
+    times: FloatArray,
+    values: FloatArray,
+    metric: Metric,
+    *,
+    threshold: float,
+    gate: float,
+    horizon_s: float = FORECAST_HORIZON_S,
+) -> Forecast | None:
+    """Holt-Winters as a ``Forecast``, or None until it has found a season.
+
+    None means "no seasonal view": too little history (two cycles needed),
+    no repeating pattern, or a flat signal. The caller then uses the linear
+    model. Otherwise it reports the first future moment where
+    P(value > threshold) reaches ``gate``, or the riskiest moment if none
+    does, with that probability as the confidence and the 90 % interval.
+    """
+    hw = fit_holt_winters(times, values, horizon_s=horizon_s)
+    if hw is None or hw.period_steps is None:
+        return None
+    probs = hw.breach_probability(threshold)
+    hits = np.flatnonzero(probs >= gate)
+    i = int(hits[0]) if hits.size else int(np.argmax(probs))
+    lower, upper = hw.interval()
+    eta_s = float(hw.seconds_ahead()[i])
+    current = float(values[-1])
+    predicted = float(hw.mean[i])
+    return Forecast(
+        metric=metric,
+        current_value=current,
+        predicted_value=predicted,
+        confidence=float(probs[i]),
+        slope_per_s=(predicted - current) / eta_s,  # average rate to that moment
+        model="holt_winters",
+        breach_in_s=eta_s,
+        lower=float(lower[i]),
+        upper=float(upper[i]),
     )
 
 

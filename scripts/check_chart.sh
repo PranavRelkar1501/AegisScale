@@ -41,5 +41,6 @@ echo "== negative cases"
 must_fail "missing secrets"
 must_fail "a misspelled value" "${SECRETS[@]}" --set daemon.actuatr=kubernetes
 must_fail "an unknown actuator" "${SECRETS[@]}" --set daemon.actuator=magic
+must_fail "an unknown forecaster" "${SECRETS[@]}" --set daemon.forecaster=magic
 must_fail "an invalid namespace" "${SECRETS[@]}" --set workloads.namespace=Bad_Name
 echo "chart OK"

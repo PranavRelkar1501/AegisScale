@@ -13,20 +13,23 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from common.constants import STATUS_ACTUATION_FAILED, STATUS_EXECUTED, STATUS_PENDING_SCALE_OUT
 
 from .adapters.simulated import SimulatedActuator
 from .domain import METRICS, Forecast, Metric, OperatorControls, ScalingEvent, new_event_id
 from .forecasting import (
+    DEFAULT_CONFIDENCE_GATE,
     FORECAST_HORIZON_S,
     MIN_SAMPLES_FOR_FIT,
     WINDOW_SECONDS,
     SlidingWindow,
     confidence_gate,
     fit_forecast,
+    fit_seasonal_forecast,
 )
+from .holt_winters import HISTORY_S
 from .policy import Thresholds, decide, select_breach, should_alert
 from .ports import (
     ActuationError,
@@ -42,8 +45,16 @@ from .registry import ReplicaLimits, ReplicaRegistry
 logger = logging.getLogger(__name__)
 
 
+Forecaster = Literal["auto", "linear"]
+
+
 @dataclass(frozen=True)
 class EngineConfig:
+    # "auto": Holt-Winters once it has found a season in the history, the
+    # linear model before that (cold start) and as a safety net for ramps the
+    # season didn't predict. "linear": the linear model only (ADR-0015).
+    forecaster: Forecaster = "auto"
+    history_s: float = HISTORY_S
     window_s: float = WINDOW_SECONDS
     prediction_interval_s: float = 5.0
     horizon_s: float = FORECAST_HORIZON_S
@@ -78,6 +89,12 @@ class PredictorDaemon:
         self.config = config
         self._clock = clock
         self.windows = {svc: SlidingWindow(config.window_s) for svc in self.services}
+        # Holt-Winters' longer history: only kept when it can be used.
+        self.history = (
+            {svc: SlidingWindow(config.history_s) for svc in self.services}
+            if config.forecaster == "auto"
+            else {}
+        )
         self.registry = ReplicaRegistry(self.services, config.replicas, clock)
         self.controls = OperatorControls()
         self._last_alert_at = {svc: float("-inf") for svc in self.services}
@@ -93,6 +110,9 @@ class PredictorDaemon:
             window = self.windows.get(reading.service)
             if window is not None:
                 window.append(reading.sample)
+            history = self.history.get(reading.service)
+            if history is not None:
+                history.append(reading.sample)
             self.metrics.reading_ingested(reading.service)
             await self._best_effort(self.store.write_reading(reading), "write_reading")
 
@@ -132,7 +152,7 @@ class PredictorDaemon:
         # Also the liveness signal: the healthcheck fails if ticks stop.
         self.metrics.tick_completed(time.perf_counter() - started)
 
-    def forecast(self, service: str) -> dict[Metric, Forecast]:
+    def linear_forecasts(self, service: str) -> dict[Metric, Forecast]:
         window = self.windows[service]
         forecasts: dict[Metric, Forecast] = {}
         for metric in METRICS:
@@ -146,10 +166,37 @@ class PredictorDaemon:
                 forecasts[metric] = f
         return forecasts
 
+    def seasonal_forecasts(self, service: str, gate: float) -> dict[Metric, Forecast]:
+        """Holt-Winters per metric, for metrics where it has found a season."""
+        history = self.history.get(service)
+        if history is None:
+            return {}
+        forecasts: dict[Metric, Forecast] = {}
+        for metric in METRICS:
+            f = fit_seasonal_forecast(
+                *history.arrays(metric),
+                metric=metric,
+                threshold=self.config.thresholds.for_metric(metric),
+                gate=gate,
+                horizon_s=self.config.horizon_s,
+            )
+            if f is not None:
+                forecasts[metric] = f
+        return forecasts
+
+    def forecast(
+        self, service: str, gate: float = DEFAULT_CONFIDENCE_GATE
+    ) -> dict[Metric, Forecast]:
+        """The forecast the daemon reports per metric: Holt-Winters where it
+        has a season, linear otherwise."""
+        return {**self.linear_forecasts(service), **self.seasonal_forecasts(service, gate)}
+
     async def _evaluate(self, service: str, gate: float) -> None:
         if len(self.windows[service]) < self.config.min_samples:
             return
-        forecasts = self.forecast(service)
+        linear = self.linear_forecasts(service)
+        seasonal = self.seasonal_forecasts(service, gate)
+        forecasts = {**linear, **seasonal}  # what gets reported and stored
         for forecast in forecasts.values():
             self.metrics.forecast_made(service, forecast)
         if forecasts:
@@ -160,7 +207,13 @@ class PredictorDaemon:
                 "write_forecasts",
             )
 
-        breach = select_breach(forecasts, self.config.thresholds)
+        # Holt-Winters first: it predicts the spike before it starts. If it
+        # isn't confident, the linear model is the safety net for a ramp the
+        # season didn't predict (a low-confidence seasonal breach must not
+        # hide a confident linear one). The cooldown stops double alerts.
+        breach = select_breach(seasonal, self.config.thresholds)
+        if breach is None or breach.confidence < gate:
+            breach = select_breach(linear, self.config.thresholds) or breach
         now_s = self._clock()
         if breach is not None and should_alert(
             breach,

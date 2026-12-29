@@ -41,6 +41,10 @@ def forecast_point(
     for metric, f in forecasts.items():
         point = point.field(f"{metric}_forecast", f.predicted_value)
         point = point.field(f"{metric}_confidence", f.confidence)
+        point = point.field(f"{metric}_model", f.model)
+        if f.lower is not None and f.upper is not None:
+            point = point.field(f"{metric}_lower", f.lower)
+            point = point.field(f"{metric}_upper", f.upper)
     return point.field("horizon_seconds", float(horizon_s))
 
 

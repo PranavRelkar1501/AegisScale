@@ -1,9 +1,10 @@
 # Predictive System Autoscaler & Interactive Monitoring Platform
 
 A fully local, $0-cost, event-driven platform that simulates a live microservice
-cluster, forecasts capacity breaches 15 minutes ahead with an online linear
-model, executes mock predictive scale-outs, and streams everything into an
-interactive operator console.
+cluster, forecasts capacity breaches 15 minutes ahead (Holt-Winters with
+prediction intervals, a linear model at cold start), scales before the
+spike (simulated, or real Kubernetes Deployments), and streams everything
+into an interactive operator console.
 
 ```
 ┌────────────┐  system-telemetry  ┌──────────────────┐  telemetry, forecasts,  ┌──────────────┐
@@ -98,7 +99,7 @@ daemon's RBAC limited to `deployments/scale`. Design: [ADR-0014](docs/adr/0014-h
 | `redpanda` | Kafka-compatible event backbone (`redpanda:29092` in-network) | Redpanda v23.2.1 |
 | `influxdb` | Time-series store: buckets `telemetry_raw` + `autoscaling_events` | InfluxDB 2.7.12 |
 | `streamer` | Emits one telemetry payload per service per second with scheduled anomaly profiles | Python 3.11, `aiokafka`, `asyncio` |
-| `daemon` | Consumes telemetry, persists raw points, fits per-service linear models on a 60 s sliding window (`collections.deque`), forecasts T+15 min every 5 s, emits predictive scaling events, applies them through an actuator (simulated, or Kubernetes Deployments) | Python 3.11, `aiokafka`, `scikit-learn`, `numpy`, `influxdb-client` |
+| `daemon` | Consumes telemetry, persists raw points, forecasts T+15 min every 5 s (Holt-Winters on 20 min of history once it finds a season, a linear fit on the last 60 s before that), emits predictive scaling events, applies them through an actuator (simulated, or Kubernetes Deployments) | Python 3.11, `aiokafka`, `scikit-learn`, `numpy`, `influxdb-client` |
 | `app` | Streamlit + Plotly operator console with background-refreshing fragments; an API client, with no database credentials | Streamlit 1.38, `requests` |
 | `api` | REST API over InfluxDB: validated queries, API-key auth, request ids, Prometheus metrics; the dashboard's only data source | FastAPI, `influxdb-client` |
 
@@ -217,14 +218,23 @@ including the structured access log:
 
 ## Prediction & actuation model
 
-1. The daemon keeps a trailing **60-second deque** of samples per service.
-2. Every **5 seconds** it fits a scikit-learn `LinearRegression` per metric;
-   the fitted slope is the first-order derivative (rate of change), and the
-   fit's **R² serves as the model confidence** — a stationary noisy signal
-   scores near 0, a directional ramp near 1.
-3. The model extrapolates to **T+15 minutes**. If projected CPU ≥ 85 % or
-   projected RPS ≥ 900 (85 % of the 1,060 req/s rated capacity) **and**
-   confidence exceeds the operator gate (0.80 at default alpha 0.30), the
+1. The daemon keeps two windows of samples per service: the last **60 s**
+   (linear model) and the last **20 min** (Holt-Winters).
+2. Every **5 seconds** it forecasts each metric **15 minutes ahead**
+   ([ADR-0015](docs/adr/0015-holt-winters-forecasting.md)):
+   - **Holt-Winters**, once it has found a season (the flash sale repeats
+     every 5 min, the leak every 7 min; two cycles needed, so ~10-14 min
+     after start). It learns level, trend and the repeating shape, so it
+     expects the next spike *before* it starts. Confidence = the
+     **probability of a breach**, from its prediction interval.
+   - **Linear** (scikit-learn `LinearRegression` on the 60 s window) before
+     that, and as a safety net when Holt-Winters isn't confident. Its
+     confidence is the fit's **R²**.
+   Both are compared with the same operator gate. `FORECASTER=linear` turns
+   Holt-Winters off.
+3. If CPU ≥ 85 % or RPS ≥ 900 (85 % of the 1,060 req/s rated capacity) is
+   forecast **and** confidence clears the operator gate (0.80 at default
+   alpha 0.30), the
    daemon writes a scaling event with status `PENDING_MOCK_SCALE_OUT`,
    bumps its replica registry (e.g. 2 → 5, capped at 10), and hands the new
    count to the **actuator** in a background task, so forecasting for other
@@ -258,13 +268,10 @@ the daemon re-reads it every prediction cycle:
 * **Automated AI Scaling toggle**: when off (Manual Intervention Override
   Mode) alerts are logged as `PENDING_MANUAL_APPROVAL` and no replicas mutate.
 
-### Holt-Winters (backtested, not yet the daemon's model)
+### How much better is Holt-Winters? (backtest)
 
-`daemon/autoscaler/holt_winters.py` learns the repeating shape of the load
-(level, trend and season, from 20 minutes of history in 5 s peak buckets)
-and gives prediction intervals, so its confidence is a real breach
-probability. Compare it with the linear model on the streamer's own
-simulated traffic:
+Replay the streamer's own simulated traffic through both models, with the
+production gate:
 
 ```bash
 python scripts/backtest_forecast.py            # 45 min, seed 7; --minutes, --seed
@@ -441,7 +448,8 @@ Dependencies point inward: adapters → service → policy/forecasting → domai
 | Module (`daemon/autoscaler/`) | Responsibility | I/O? |
 |---|---|---|
 | `domain.py` | Value objects: `Sample`, `Forecast`, `ScalingEvent`, `OperatorControls` | no |
-| `forecasting.py` | Sliding window, linear fit, confidence gate | no |
+| `forecasting.py` | Sliding windows, linear fit, Holt-Winters as a `Forecast`, confidence gate | no |
+| `holt_winters.py` | Holt-Winters: season detection, fit, prediction intervals (numpy only) | no |
 | `policy.py` | Which forecast breaches, and what to do about it (pure functions) | no |
 | `registry.py` | Replica counts the engine believes in, rollback and startup reconcile, injectable clock | no |
 | `ports.py` | `Protocol`s the engine needs: `TelemetrySource`, `Store`, `Actuator`, `EngineMetrics` | no |

@@ -57,6 +57,28 @@ def should_alert(
     return breach is not None and breach.confidence >= gate and (now_s - last_alert_s) > cooldown_s
 
 
+def _duration(seconds: float) -> str:
+    """4m50s, 45s."""
+    m, sec = divmod(round(seconds), 60)
+    return f"{m}m{sec:02d}s" if m else f"{sec}s"
+
+
+def _explain(breach: Forecast, threshold: float, lead_s: float) -> str:
+    """The event's one-line reason, in the model's own terms."""
+    label = _METRIC_LABELS[breach.metric]
+    if breach.model == "holt_winters" and breach.lower is not None and breach.upper is not None:
+        # e.g. "CPU 88-95 expected in 4m50s, over threshold 85 (91% likely, Holt-Winters)"
+        return (
+            f"{label} {breach.lower:.0f}-{breach.upper:.0f} expected in {_duration(lead_s)}, "
+            f"over threshold {threshold:.0f} ({breach.confidence:.0%} likely, Holt-Winters)"
+        )
+    return (
+        f"{label} projected at {breach.predicted_value:.0f}, "
+        f"exceeding threshold {threshold:.0f} "
+        f"(confidence {breach.confidence:.2f})"
+    )
+
+
 @dataclass(frozen=True)
 class Decision:
     """What to do about a confident breach, before any side effect happens."""
@@ -84,11 +106,7 @@ def decide(
     threshold = thresholds.for_metric(breach.metric)
     eta_s = breach.breach_eta_s(threshold)
     lead_s = horizon_s if eta_s is None else min(eta_s, horizon_s)
-    context = (
-        f"{_METRIC_LABELS[breach.metric]} projected at {breach.predicted_value:.0f}, "
-        f"exceeding threshold {threshold:.0f} "
-        f"(confidence {breach.confidence:.2f})"
-    )
+    context = _explain(breach, threshold, lead_s)
 
     if breach.metric == "ram":
         action, status, scale = Action.ALERT_MEMORY_PRESSURE, STATUS_ANOMALY_LOGGED, False

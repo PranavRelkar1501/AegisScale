@@ -1,7 +1,6 @@
 # 0015. Holt-Winters with peak buckets and prediction intervals
 
-**Status:** Accepted (model and backtest). Wiring it into the daemon is the
-next change; until then ADR-0003's linear model still decides.
+**Status:** Accepted. Supersedes [ADR-0003](0003-linear-forecast-model.md).
 
 ## Context
 
@@ -28,6 +27,28 @@ Pods take time to start, so warning *before* the ramp is the point.
   (Hyndman & Athanasopoulos). Confidence becomes a real probability:
   P(value > threshold) at each future step; the model alerts at the first
   step where it reaches the gate (0.80).
+
+## In the daemon
+
+- **Holt-Winters first, linear as fallback and safety net.** Per metric,
+  Holt-Winters reports once it has found a season in its 20 min history;
+  until then (cold start, ~10-14 min) the linear model does. When deciding,
+  a confident Holt-Winters breach wins; if it isn't confident, the linear
+  model can still raise the alarm for a ramp the season didn't predict.
+  (A first version let an *unconfident* seasonal breach win the selection,
+  which the gate then rejected, silencing a confident linear alarm; a test
+  now covers it.) The alert cooldown stops the two alerting twice.
+- **Same gate, same knob:** P(breach) is compared with the operator's
+  gate (0.80 at the default alpha), as R² was.
+- **Events explain themselves:** "CPU 88-95 expected in 4m50s, over
+  threshold 85 (91% likely, Holt-Winters)"; the breach time is the model's
+  own estimate. Linear events keep their old wording.
+- **Observable:** forecasts record their model and interval in InfluxDB and
+  the API (`cpu_model`, `cpu_lower`, `cpu_upper`, ...);
+  `aegis_daemon_forecasts_total{model}` and a Grafana panel show when the
+  daemon switched from linear to Holt-Winters.
+- **One-setting fallback:** `FORECASTER=linear` (Helm: `daemon.forecaster`)
+  turns Holt-Winters off entirely.
 
 ## Evidence: `scripts/backtest_forecast.py`
 
@@ -67,6 +88,18 @@ re-runs a 40 min version on every PR, so losing the early warning fails CI.
   (fine for "will it breach", worse for plain accuracy).
 - The linear model does well on the leak, as it should: a leak *is* a
   straight line. What it can't do is see the next cycle coming.
+- **Live run (Docker Compose, 2026-12-29):** cold start on the linear model
+  (scale-outs fired during each ramp); Holt-Winters took over after two
+  cycles. For the 4th sale it alerted at 07:22:50, "RPS 918-1026 expected
+  in 3m50s (98% likely)", almost 3 min before the ramp began; RPS crossed
+  900 at ~07:26:37, 3 s from the predicted time.
+- **Known follow-up: scale once per predicted breach.** Load that repeats
+  every 5 min always has a breach inside a 15 min horizon, so Holt-Winters
+  re-alerts after every 90 s cooldown, each alert adds replicas (6 -> 9 ->
+  10, the cap), and scale-in never happens. Keeping capacity up for load
+  this frequent is defensible; adding replicas again for *the same*
+  predicted breach is not. Next: make a scale-out idempotent per predicted
+  breach time.
 
 ## Alternatives considered
 

@@ -63,6 +63,17 @@ class ForecastPoint(BaseModel):
     ram_forecast: float | None = None
     ram_confidence: float | None = None
     horizon_seconds: float | None = None
+    # Which model produced each forecast, and Holt-Winters' 90 % interval.
+    # Absent on records written before ADR-0015 and for the linear model.
+    cpu_model: str | None = None
+    cpu_lower: float | None = None
+    cpu_upper: float | None = None
+    rps_model: str | None = None
+    rps_lower: float | None = None
+    rps_upper: float | None = None
+    ram_model: str | None = None
+    ram_lower: float | None = None
+    ram_upper: float | None = None
 
 
 class ReplicaState(BaseModel):

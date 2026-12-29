@@ -1,6 +1,7 @@
 # 0003. Windowed linear regression, with R² as the confidence gate
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-0015](0015-holt-winters-forecasting.md): Holt-Winters decides once it
+has found a season; this linear model remains the cold-start fallback and safety net.
 
 ## Context
 
