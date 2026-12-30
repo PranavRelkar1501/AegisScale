@@ -20,6 +20,20 @@ into an interactive operator console.
    optional (profile "observability"): Prometheus scrapes /metrics on the API, daemon and streamer
 ```
 
+**In short**
+
+- **Forecasts before the spike.** Holt-Winters learns the repeating load
+  shape and warns about a flash sale ~5 min ahead; the linear baseline
+  manages ~20 s ([backtest](#how-much-better-is-holt-winters-backtest)).
+  On the live stack it warned 3m50s ahead, 3 s off the real breach time.
+- **Scales for real.** On Kubernetes it patches `deployments/scale` with a
+  least-privilege service account; a kind cluster in CI proves the
+  scale-out, the RBAC limits and zero restarts on every PR.
+- **Explains itself.** "CPU 88-95 expected in 4m50s, over threshold 85
+  (91% likely, Holt-Winters)", in events, the API, Prometheus and Grafana.
+- **Run it:** `docker compose up --build` ([Quick start](#quick-start)) or
+  `deploy/kind/up.sh` ([Kubernetes](#run-on-kubernetes-kind--helm)).
+
 The design, its trade-offs and how it would scale are in
 [ARCHITECTURE.md](ARCHITECTURE.md); the reasoning behind each major choice
 is recorded in [docs/adr/](docs/adr/README.md).
