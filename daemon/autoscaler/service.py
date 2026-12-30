@@ -30,7 +30,7 @@ from .forecasting import (
     fit_seasonal_forecast,
 )
 from .holt_winters import HISTORY_S
-from .policy import Thresholds, decide, select_breach, should_alert
+from .policy import Thresholds, decide, is_repeat_breach, select_breach, should_alert
 from .ports import (
     ActuationError,
     Actuator,
@@ -60,6 +60,9 @@ class EngineConfig:
     horizon_s: float = FORECAST_HORIZON_S
     min_samples: int = MIN_SAMPLES_FOR_FIT
     alert_cooldown_s: float = 90.0
+    # Two predictions of a breach this close together are the same breach:
+    # act once (ADR-0015). 60 s is the timing tolerance the backtest scores.
+    same_breach_s: float = 60.0
     actuation_delay_s: float = 2.0  # SimulatedActuator's PENDING -> EXECUTED latency
     thresholds: Thresholds = field(default_factory=Thresholds)
     replicas: ReplicaLimits = field(default_factory=ReplicaLimits)
@@ -98,6 +101,9 @@ class PredictorDaemon:
         self.registry = ReplicaRegistry(self.services, config.replicas, clock)
         self.controls = OperatorControls()
         self._last_alert_at = {svc: float("-inf") for svc in self.services}
+        # When the breach we last acted on is expected (monotonic seconds),
+        # per service and channel: scaling (cpu/rps) or memory alert (ram).
+        self._handled_breach_at: dict[tuple[str, bool], float] = {}
         self._stop = asyncio.Event()
         self._background: set[asyncio.Task[None]] = set()
 
@@ -215,12 +221,16 @@ class PredictorDaemon:
         if breach is None or breach.confidence < gate:
             breach = select_breach(linear, self.config.thresholds) or breach
         now_s = self._clock()
-        if breach is not None and should_alert(
-            breach,
-            gate=gate,
-            now_s=now_s,
-            last_alert_s=self._last_alert_at[service],
-            cooldown_s=self.config.alert_cooldown_s,
+        if (
+            breach is not None
+            and should_alert(
+                breach,
+                gate=gate,
+                now_s=now_s,
+                last_alert_s=self._last_alert_at[service],
+                cooldown_s=self.config.alert_cooldown_s,
+            )
+            and not self._already_handled(service, breach, now_s)
         ):
             self._last_alert_at[service] = now_s
             await self.handle_breach(service, breach)
@@ -236,6 +246,22 @@ class PredictorDaemon:
                 self._spawn_background(
                     self._apply_scale_in(service, *scale_in), name=f"scale-in-{service}"
                 )
+
+    def _already_handled(self, service: str, breach: Forecast, now_s: float) -> bool:
+        """Is this the breach we last acted on? If not, remember it as handled."""
+        eta = breach.breach_eta_s(self.config.thresholds.for_metric(breach.metric))
+        if eta is None:
+            return False
+        predicted_s = now_s + eta
+        key = (service, breach.metric == "ram")
+        handled_s = self._handled_breach_at.get(key)
+        if handled_s is not None and is_repeat_breach(
+            predicted_s, handled_s=handled_s, now_s=now_s, tolerance_s=self.config.same_breach_s
+        ):
+            logger.debug("%s: breach in %.0fs already handled; not acting again", service, eta)
+            return True
+        self._handled_breach_at[key] = predicted_s
+        return False
 
     # ------------------------------------------------------------- actuation
     async def handle_breach(self, service: str, breach: Forecast) -> ScalingEvent:

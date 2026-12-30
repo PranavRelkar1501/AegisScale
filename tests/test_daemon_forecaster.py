@@ -14,7 +14,9 @@ from prometheus_client import CollectorRegistry
 from autoscaler.adapters.influx import forecast_point
 from autoscaler.adapters.prometheus import PrometheusMetrics
 from autoscaler.domain import Forecast, Sample, TelemetryReading
-from autoscaler.policy import Thresholds, decide
+from autoscaler.policy import Thresholds, decide, is_repeat_breach
+from autoscaler.service import EngineConfig, PredictorDaemon
+from common.constants import SERVICES, STATUS_PENDING_SCALE_OUT
 from common.settings import DaemonSettings
 from tests.test_daemon import ListSource, MemoryStore, make_daemon
 
@@ -198,3 +200,72 @@ def test_forecaster_setting_is_validated(monkeypatch):
     monkeypatch.setenv("FORECASTER", "magic")
     with pytest.raises(ValueError, match="forecaster"):
         DaemonSettings()
+
+
+# --------------------------------------------------------------------------
+# Scale once per predicted breach
+# --------------------------------------------------------------------------
+def test_is_repeat_breach():
+    # Same breach, predicted again 2 s later: a repeat.
+    assert is_repeat_breach(302.0, handled_s=300.0, now_s=100.0, tolerance_s=60.0)
+    # A different breach (the next sale, 5 min later): act.
+    assert not is_repeat_breach(600.0, handled_s=300.0, now_s=100.0, tolerance_s=60.0)
+    # The handled breach is long over: a new prediction is a new breach.
+    assert not is_repeat_breach(400.0, handled_s=300.0, now_s=370.0, tolerance_s=60.0)
+
+
+def test_holt_winters_scales_once_per_predicted_breach():
+    # The live run: Holt-Winters predicts the same sale (at t=300) on every
+    # cycle; each alert past the 90 s cooldown used to add 3 more replicas.
+    now = [0.0]
+    store = MemoryStore()
+    daemon = PredictorDaemon(
+        ListSource([]),
+        store,
+        services=SERVICES,
+        config=EngineConfig(actuation_delay_s=0.0),
+        clock=lambda: now[0],
+    )
+    breach_at = [300.0]
+
+    def seasonal(service, gate):
+        if service != "order-api":
+            return {}
+        eta = breach_at[0] - now[0] + 1.0  # the estimate wobbles by a second
+        return {
+            "cpu": Forecast(
+                "cpu",
+                30.0,
+                90.0,
+                0.95,
+                0.2,
+                model="holt_winters",
+                breach_in_s=eta,
+                lower=86.0,
+                upper=94.0,
+            )
+        }
+
+    daemon.seasonal_forecasts = seasonal  # type: ignore[method-assign]
+    daemon.linear_forecasts = lambda service: {}  # type: ignore[method-assign]
+    for i in range(20):
+        daemon.windows["order-api"].append(Sample(T0 + i, 30.0, 40.0, 100.0))
+
+    async def cycle(at: float) -> None:
+        now[0] = at
+        await daemon.predict_once()
+        await asyncio.sleep(0)
+
+    def decisions() -> list[tuple[int, int]]:  # one per scale-out, not per status update
+        pending = [e for e in store.events if e.status == STATUS_PENDING_SCALE_OUT]
+        return [(e.replicas_before, e.replicas_after) for e in pending]
+
+    async def scenario() -> None:
+        for at in (10.0, 110.0, 210.0):  # three alerts' worth, one breach
+            await cycle(at)
+        assert decisions() == [(2, 5)]
+        breach_at[0] = 600.0  # after the sale: the next one
+        await cycle(400.0)
+        assert decisions() == [(2, 5), (5, 8)]
+
+    asyncio.run(scenario())
