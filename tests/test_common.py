@@ -9,6 +9,7 @@ import logging
 import pytest
 
 from common.constants import SCALING_EVENT_STATUSES, SERVICES
+from common.influx import ensure_bucket
 from common.logs import JsonLogFormatter
 from common.retry import retry_with_backoff
 
@@ -90,3 +91,49 @@ def test_shared_constants_are_wired_into_every_service():
     # The API's query-param enums are generated from the same constants.
     assert tuple(s.value for s in ServiceName) == SERVICES
     assert tuple(s.value for s in EventStatus) == SCALING_EVENT_STATUSES
+
+
+# --------------------------------------------------------------------------
+# ensure_bucket: both the API and the daemon create the events bucket
+# --------------------------------------------------------------------------
+class _FakeBuckets:
+    def __init__(self, existing: set[str]) -> None:
+        self.existing, self.created = existing, []
+
+    def find_bucket_by_name(self, name):
+        return object() if name in self.existing else None
+
+    def create_bucket(self, *, bucket_name, org_id):
+        self.created.append((bucket_name, org_id))
+        self.existing.add(bucket_name)
+
+
+class _FakeInflux:
+    def __init__(self, existing: set[str]) -> None:
+        self.buckets = _FakeBuckets(existing)
+
+    def buckets_api(self):
+        return self.buckets
+
+    def organizations_api(self):
+        class Orgs:
+            def find_organizations(self, org):
+                class Org:
+                    id = f"id-of-{org}"
+
+                return [Org()]
+
+        return Orgs()
+
+
+def test_ensure_bucket_creates_a_missing_bucket_once():
+    client = _FakeInflux(existing=set())
+    for _ in range(2):  # idempotent: the API and the daemon both call it
+        asyncio.run(ensure_bucket(client, org="aegis", name="autoscaling_events", logger=LOGGER))
+    assert client.buckets.created == [("autoscaling_events", "id-of-aegis")]
+
+
+def test_ensure_bucket_leaves_an_existing_bucket_alone():
+    client = _FakeInflux(existing={"autoscaling_events"})
+    asyncio.run(ensure_bucket(client, org="aegis", name="autoscaling_events", logger=LOGGER))
+    assert client.buckets.created == []
