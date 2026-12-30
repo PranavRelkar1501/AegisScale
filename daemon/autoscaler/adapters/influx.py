@@ -16,6 +16,8 @@ from typing import Any
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 
+from common.influx import ensure_bucket
+
 from ..domain import ControlsUpdate, Forecast, Metric, ScalingEvent, TelemetryReading
 
 logger = logging.getLogger(__name__)
@@ -144,15 +146,7 @@ class InfluxStore:
 
     async def ensure_bucket(self, name: str) -> None:
         """Create the bucket if the InfluxDB bootstrap did not (idempotent)."""
-
-        def _ensure() -> None:
-            buckets_api = self._client.buckets_api()
-            if buckets_api.find_bucket_by_name(name) is None:
-                org = self._client.organizations_api().find_organizations(org=self._org)[0]
-                buckets_api.create_bucket(bucket_name=name, org_id=org.id)
-                logger.info("Created InfluxDB bucket '%s'", name)
-
-        await asyncio.to_thread(_ensure)
+        await ensure_bucket(self._client, org=self._org, name=name, logger=logger)
 
     async def close(self) -> None:
         self._client.close()

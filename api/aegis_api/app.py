@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from common.influx import connect_influx
+from common.influx import connect_influx, ensure_bucket
 from common.settings import ApiSettings
 
 from .observability import REQUEST_ID_HEADER, RequestContextMiddleware
@@ -39,6 +39,10 @@ def create_app(settings: ApiSettings, *, repository: Repository | None = None) -
                 token=settings.influx_token.get_secret_value(),
                 org=settings.influx_org,
                 logger=logger,
+            )
+            # Don't depend on the daemon having created it (fresh install).
+            await ensure_bucket(
+                client, org=settings.influx_org, name=settings.events_bucket, logger=logger
             )
             app.state.repository = InfluxRepository(
                 client, raw_bucket=settings.raw_bucket, events_bucket=settings.events_bucket
